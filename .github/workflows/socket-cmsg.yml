@@ -1,0 +1,34 @@
+name: Winsock の UDP 制御メッセージ (WSARecvMsg の cmsg)
+on:
+  push:
+    branches: [socket-cmsg-probe]
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Windows と Prism の版
+        shell: pwsh
+        run: |
+          [Environment]::OSVersion.VersionString
+          (Get-Item C:\Windows\System32\xtajit64.dll).VersionInfo.FileVersion
+          Get-NetAdapter | Format-Table -AutoSize Name, InterfaceIndex, Status
+          Get-NetIPInterface -AddressFamily IPv6 | Where-Object InterfaceAlias -like '*Loopback*' | Format-Table -AutoSize
+      - name: 4 つの形で 1 回ずつと、30 回の反復
+        shell: pwsh
+        run: |
+          foreach ($a in 'aarch64','arm64ec','x86_64','i686') {
+            foreach ($n in 1, 30) {
+              $p = Start-Process -FilePath "probe\cmsg-$a.exe" -ArgumentList "out-$a-$n.txt", "0", "$n" -NoNewWindow -PassThru -RedirectStandardError "err-$a-$n.txt"
+              if (-not $p.WaitForExit(120000)) { $p.Kill(); "arch=$a n=$n TIMEOUT" }
+              "===== arch=$a n=$n exit=$($p.ExitCode)"
+              if (Test-Path "out-$a-$n.txt") { if ($n -eq 1) { Get-Content "out-$a-$n.txt" } else { Get-Content "out-$a-$n.txt" | Select-Object -Last 40 } }
+              Get-Content "err-$a-$n.txt"
+            }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: socket-cmsg-results
+          path: out-*.txt

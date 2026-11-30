@@ -61,6 +61,7 @@ struct backend {
 };
 
 void build_workload(const char *name);
+void trace(const char *stage);
 void fail(const char *fmt, ...);
 double now_ms(void);
 const char *getenv_or(const char *name, const char *fallback);

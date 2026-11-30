@@ -10,6 +10,17 @@ struct workload wl;
 uint32_t sprite_pixels[TEX * TEX];
 static struct op *cur;
 
+/* SWB_TRACE があれば段ごとに時刻を出す (止まる所を探す)。 */
+void trace(const char *stage)
+{
+    static LARGE_INTEGER f, t0;
+    LARGE_INTEGER t;
+    if (!getenv("SWB_TRACE")) return;
+    if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); }
+    QueryPerformanceCounter(&t);
+    printf("NOTE trace %.1fms %s\n", (t.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart, stage);
+}
+
 void fail(const char *fmt, ...)
 {
     va_list ap;
@@ -361,8 +372,10 @@ int main(int argc, char **argv)
     struct result r = {{0}};
     snprintf(r.api, sizeof(r.api), "%s", api);
     double t0 = now_ms();
+    trace("init-start");
     if (!bk->init(dll, &r)) fail("init %s", api);
-    for (int i = 0; i < warmup; i++) { bk->frame(); bk->finish(); }
+    trace("init-done");
+    for (int i = 0; i < warmup; i++) { bk->frame(); trace("warm-submitted"); bk->finish(); trace("warm-finished"); }
     double init_ms = now_ms() - t0;
 
     static double frame_ms[1000];
@@ -380,6 +393,7 @@ int main(int argc, char **argv)
     }
     double wall = now_ms() - start, cpu_ms = process_ms() - cpu0;
     int na = thread_times(after, 256);
+    trace("measured");
 
     /* 計測の間に 5% 以上 CPU を使ったスレッドの数と、最も使ったスレッドの割合。 */
     int active = 0;
@@ -395,6 +409,7 @@ int main(int argc, char **argv)
     size_t len = (size_t)t->w * t->h * 4;
     uint8_t *rgba = malloc(len);
     if (!rgba || !bk->readback(rgba)) fail("readback");
+    trace("readback-done");
     uint32_t hash = 2166136261u;
     for (size_t i = 0; i < len; i++) hash = (hash ^ rgba[i]) * 16777619u;
     if (dump) {

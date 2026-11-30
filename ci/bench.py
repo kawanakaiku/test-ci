@@ -9,6 +9,7 @@ arch, exe, root, out = sys.argv[1:5]
 rounds = int(sys.argv[5]) if len(sys.argv) > 5 else 2
 seconds = sys.argv[6] if len(sys.argv) > 6 else "3"
 exe = os.path.abspath(exe)
+out = os.path.abspath(out)
 root = os.path.abspath(root)
 mesa = os.path.join(root, "mesa")
 ss = os.path.join(root, "swiftshader")
@@ -24,16 +25,22 @@ configs = [
     ("warp-d3d12", "d3d12", "warp", {}, False),
     ("warp-d3d9on12", "d3d9", "9on12", {}, False),
     ("d3d9-default", "d3d9", "", {}, False),
-    ("lavapipe", "vk", os.path.join(mesa, "vulkan-1.dll"),
-     {"VK_DRIVER_FILES": os.path.join(mesa, "lvp_icd.json")}, True),
-    ("swiftshader", "vk", os.path.join(ss, "vk_swiftshader.dll"), {}, False),
+    # ランナーは管理者で動き、Vulkan のローダーは管理者のプロセスでは VK_DRIVER_FILES を見ない。ICD の DLL を直に読む。
+    ("lavapipe", "vk", os.path.join(mesa, "vulkan_lvp.dll"), {}, True),
+    ("swiftshader", "vk", os.path.join(ss, "vk_swiftshader.dll"), {"SWB_TRACE": "1"}, False),
     ("llvmpipe-gl", "gl", os.path.join(mesa, "opengl32.dll"), {"GALLIUM_DRIVER": "llvmpipe"}, True),
 ]
 if os.path.exists(os.path.join(dxvk, "d3d9.dll")):
     shutil.copy(os.path.join(mesa, "vulkan-1.dll"), dxvk)
+    # DXVK はローダーを通すので、lavapipe の ICD をレジストリーに載せる (管理者のプロセスでも読まれる所)。
+    import winreg
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Khronos\Vulkan\Drivers", 0,
+                            winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as k:
+        winreg.SetValueEx(k, os.path.join(mesa, "lvp_icd.json"), 0, winreg.REG_DWORD, 0)
+    os.makedirs(os.path.join(out, "dxvk-log"), exist_ok=True)
     configs.append(("dxvk-lavapipe", "d3d9", os.path.join(dxvk, "d3d9.dll"),
-                    {"VK_DRIVER_FILES": os.path.join(mesa, "lvp_icd.json"), "DXVK_LOG_LEVEL": "warn",
-                     "DXVK_STATE_CACHE": "0"}, True))
+                    {"DXVK_LOG_LEVEL": "info", "DXVK_LOG_PATH": os.path.join(out, "dxvk-log"),
+                     "DXVK_STATE_CACHE": "0", "SWB_TRACE": "1"}, True))
 only = os.environ.get("SWB_ONLY")
 if only:
     configs = [c for c in configs if c[0] in only.split(",")]
@@ -58,11 +65,12 @@ for rnd in range(rounds):
                 cwd = dxvk if name.startswith("dxvk") else mesa
                 t0 = time.time()
                 try:
-                    p = subprocess.run(args, env=env, cwd=cwd, capture_output=True, text=True, timeout=180)
+                    p = subprocess.run(args, env=env, cwd=cwd, capture_output=True, text=True, timeout=60 if "SWB_TRACE" in extra else 180)
                     text = p.stdout + p.stderr
                     status = f"exit={p.returncode}"
                 except subprocess.TimeoutExpired as e:
                     text = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+                    text += (e.stderr or "") if isinstance(e.stderr, str) else ""
                     status = "TIMEOUT"
                 keep = [l for l in text.splitlines() if l.startswith(("RESULT", "DRIVER", "MODULES", "FAIL", "NOTE"))]
                 if not any(l.startswith("RESULT") for l in keep):

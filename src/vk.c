@@ -313,6 +313,7 @@ static int vk_init(const char *dll, struct result *r)
     VkInstanceCreateInfo ii = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ii.pApplicationInfo = &app;
     VK(pvkCreateInstance(&ii, NULL, &instance));
+    trace("vk-instance");
 #define LOADI(f) f = (PFN_##f)gipa(instance, #f); if (!f) fail("no %s", #f);
     FUNCS(LOADI)
     uint32_t count = 1;
@@ -342,6 +343,7 @@ static int vk_init(const char *dll, struct result *r)
     di.queueCreateInfoCount = 1;
     di.pQueueCreateInfos = &qi;
     VK(vkCreateDevice(physical, &di, NULL, &device));
+    trace("vk-device");
 #define LOADD(f) f = (PFN_##f)vkGetDeviceProcAddr(device, #f); if (!f) fail("no %s", #f);
     DFUNCS(LOADD)
     vkGetDeviceQueue(device, family, 0, &queue);
@@ -362,6 +364,7 @@ static int vk_init(const char *dll, struct result *r)
     pli.pPushConstantRanges = &push;
     VK(vkCreatePipelineLayout(device, &pli, NULL, &layout));
     for (int s = 0; s < ST_COUNT; s++) pipelines[s] = make_pipeline(s);
+    trace("vk-pipelines");
 
     VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                               VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -428,6 +431,7 @@ static int vk_init(const char *dll, struct result *r)
     util_cmd = cmds[1];
     VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VK(vkCreateFence(device, &fci, NULL, &fence));
+    trace("vk-fence");
 
     /* 最初の色・深度・素材の読み込み。 */
     void *map;
@@ -455,7 +459,9 @@ static int vk_init(const char *dll, struct result *r)
     }
     barrier(util_cmd);
     VK(vkEndCommandBuffer(util_cmd));
+    trace("vk-init-submit");
     submit_wait(util_cmd);
+    trace("vk-init-waited");
 
     begin_cmd(frame_cmd);
     record(frame_cmd, wl.ops, wl.nops);

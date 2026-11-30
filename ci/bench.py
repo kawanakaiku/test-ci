@@ -23,6 +23,8 @@ scenes = ["chain3", "chain5", "scene1", "scene2", "scene3"]
 configs = [
     ("warp-d3d11", "d3d11", "warp", {}, False),
     ("warp-d3d12", "d3d12", "warp", {}, False),
+    # 9on12: D3D9On12 が自分で D3D12 の装置を作る (d3d9on12.dll が読まれるのを MODULES で確かめた)。
+    # d3d9-default: OS の d3d9.dll がそのまま WARP (Basic Render Driver の UMD) を使う道。
     ("warp-d3d9on12", "d3d9", "9on12", {}, False),
     ("d3d9-default", "d3d9", "", {}, False),
     # ランナーは管理者で動き、Vulkan のローダーは管理者のプロセスでは VK_DRIVER_FILES を見ない。ICD の DLL を直に読む。
@@ -32,7 +34,8 @@ configs = [
     ("swiftshader", "vk", os.path.join(ss, "vk_swiftshader.dll"), {}, False),
     ("llvmpipe-gl", "gl", os.path.join(mesa, "opengl32.dll"), {"GALLIUM_DRIVER": "llvmpipe"}, True),
 ]
-if os.path.exists(os.path.join(dxvk, "d3d9.dll")):
+# DXVK 3.2 + lavapipe は Windows では CreateDevice の中で NULL の関数を呼んで落ちる (11-30 の診断 3)。SWB_DXVK=1 のときだけ。
+if os.environ.get("SWB_DXVK") and os.path.exists(os.path.join(dxvk, "d3d9.dll")):
     shutil.copy(os.path.join(mesa, "vulkan-1.dll"), dxvk)
     # DXVK はローダーを通すので、lavapipe の ICD をレジストリーに載せる (管理者のプロセスでも読まれる所)。
     import winreg

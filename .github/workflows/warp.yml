@@ -1,0 +1,52 @@
+name: Windows ARM WARP 比較
+on:
+  push:
+    branches: [warp-probe]
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Windows 同梱の WARP と D3D9On12 を確認
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\warp-lab | Out-Null
+          [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          (Get-CimInstance Win32_OperatingSystem).Version
+          foreach ($directory in @('System32', 'SysWOW64', 'SyChpe32')) {
+            foreach ($name in @('d3d10warp.dll','d3d9on12.dll','d3d9.dll','d3d11.dll','d3d11on12.dll','d3d12.dll','d3d12core.dll','dxgi.dll','dxcore.dll')) {
+              $path = Join-Path "$env:SystemRoot\$directory" $name
+              if (Test-Path $path) {
+                $version = (Get-Item $path).VersionInfo.FileVersion
+                "$directory/$name $version $((Get-FileHash $path).Hash)"
+              }
+            }
+          }
+          function Run-Probe($arch, $mode, $dll, $label = '') {
+            $id = "$arch-$mode$label"
+            $output = "C:\warp-lab\$id.txt"
+            $process = Start-Process -FilePath ".\probe-$arch.exe" -ArgumentList @($id, $mode, $dll) -PassThru
+            if (!$process.WaitForExit(25000)) {
+              Stop-Process -Id $process.Id -Force
+              "$id timeout"
+            } else {
+              "$id exit=$($process.ExitCode)"
+            }
+            if (Test-Path $output) { Get-Content $output }
+          }
+          foreach ($arch in @('aarch64', 'i686')) {
+            Run-Probe $arch load d3d10warp.dll -warp
+            Run-Probe $arch load d3d9on12.dll -9on12
+            Run-Probe $arch d3d11-warp d3d11.dll
+            Run-Probe $arch d3d12-warp d3d12.dll
+            Run-Probe $arch d3d9on12 d3d9.dll
+          }
+          $chpe = "$env:SystemRoot\SyChpe32\d3d10warp.dll"
+          if (Test-Path $chpe) {
+            Run-Probe i686 map $chpe -chpe
+            Run-Probe i686 load $chpe -chpe
+          }

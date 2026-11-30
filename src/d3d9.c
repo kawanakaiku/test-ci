@@ -103,13 +103,16 @@ static int d3d9_init(const char *dll, struct result *r)
 {
     IDirect3D9 *d3d;
     char extra[64] = "";
-    if (!strcmp(dll, "9on12")) {
+    /* 9on12: D3D9On12 が自分で D3D12 の装置を作る (アダプター 0 に合う)。
+       9on12-warp: EnumWarpAdapter の D3D12 の装置を渡す (LUID がアダプター 0 と違うと使われない)。 */
+    if (!strncmp(dll, "9on12", 5)) {
         HMODULE m = load_dll("d3d9.dll");
         create9on12_t c = (create9on12_t)(void *)GetProcAddress(m, "Direct3DCreate9On12");
         if (!c) fail("no Direct3DCreate9On12");
         args9on12 a = {0};
         a.Enable9On12 = TRUE;
-        a.pD3D12Device = warp12(extra, sizeof(extra));
+        if (!strcmp(dll, "9on12-warp")) a.pD3D12Device = warp12(extra, sizeof(extra));
+        else snprintf(extra, sizeof(extra), "d3d12_by_9on12");
         d3d = c(D3D_SDK_VERSION, &a, 1);
     } else {
         HMODULE m = load_dll(*dll ? dll : "d3d9.dll");

@@ -32,17 +32,24 @@ def run(title, args, cwd, env_extra=None, timeout=40):
     print(title, status, flush=True)
 
 
-# SwiftShader: 縛り方 (job・proc・none) × スレッドの数の ini の有無 × 1・4 核。
-for cpus in (1, 4):
-    for ini in (False, True):
-        d = os.path.join(root, f"ss-cwd-{cpus}-{int(ini)}")
-        os.makedirs(d, exist_ok=True)
-        if ini:
-            open(os.path.join(d, "SwiftShader.ini"), "w").write(f"[Processor]\nThreadCount={cpus}\n")
-        for aff in ("job", "proc", "none"):
-            run(f"swiftshader cpus={cpus} ini={int(ini)} affinity={aff}",
-                [exe, "vk", "--dll", os.path.join(ss, "vk_swiftshader.dll"), "--scene", "chain3", "--cpus", str(cpus),
-                 "--seconds", "1", "--affinity", aff], d)
+# SwiftShader: 縛り方 × ini (11-30 の診断 2 で済み。job で 1 核だと最初の枚の待ちで止まる。ini 無しは proc でも 4 核を使う)。
+if os.environ.get("DIAG_SS"):
+    for cpus in (1, 4):
+        for ini in (False, True):
+            d = os.path.join(root, f"ss-cwd-{cpus}-{int(ini)}")
+            os.makedirs(d, exist_ok=True)
+            if ini:
+                open(os.path.join(d, "SwiftShader.ini"), "w").write(f"[Processor]\nThreadCount={cpus}\n")
+            for aff in ("job", "proc", "none"):
+                run(f"swiftshader cpus={cpus} ini={int(ini)} affinity={aff}",
+                    [exe, "vk", "--dll", os.path.join(ss, "vk_swiftshader.dll"), "--scene", "chain3", "--cpus", str(cpus),
+                     "--seconds", "1", "--affinity", aff], d)
+
+# D3D9On12: 装置を渡さない形と、WARP の D3D12 の装置を渡す形。どちらで d3d9on12.dll が読まれるか。
+for mode in ("9on12", "9on12-warp", ""):
+    for cpus in (1, 4):
+        run(f"d3d9 dll={mode or 'default'} cpus={cpus}", [exe, "d3d9", "--dll", mode, "--scene", "scene1", "--cpus", str(cpus),
+                                                         "--seconds", "1"], mesa)
 
 # DXVK + lavapipe (x64 だけ)。
 if os.path.exists(os.path.join(dxvk, "d3d9.dll")):
@@ -57,10 +64,16 @@ if os.path.exists(os.path.join(dxvk, "d3d9.dll")):
     run("dxvk msys2-loader", args, dxvk, dx_env)
     cdbs = sorted(glob.glob(r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"))
     if cdbs:
+        cdb_log = os.path.join(out, "cdb-dxvk.txt")
         run("dxvk msys2-loader under cdb",
-            [cdbs[0], "-o", "-c", "sxe av;g;.lastevent;r;kn 40;lm;q"] + args, dxvk, dx_env, timeout=180)
+            [cdbs[0], "-o", "-logo", cdb_log, "-c", ".lastevent;r;kn 40;ub @rip L8;u @rip L4;g;.lastevent;r;kn 40;u @rip L4;q"]
+            + args, dxvk, dx_env, timeout=180)
     else:
         log.write("\n(cdb が見つからない)\n")
+    # 1b. 面 (surface) を作るのを Present まで遅らせる。
+    open(os.path.join(dxvk, "dxvk.conf"), "w").write("d3d9.deferSurfaceCreation = True\n")
+    run("dxvk deferSurfaceCreation", args, dxvk, dx_env)
+    os.remove(os.path.join(dxvk, "dxvk.conf"))
     # 2. OS の vulkan-1.dll。
     os.remove(os.path.join(dxvk, "vulkan-1.dll"))
     run("dxvk system-loader", args, dxvk, dx_env)

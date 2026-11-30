@@ -27,7 +27,9 @@ configs = [
     ("d3d9-default", "d3d9", "", {}, False),
     # ランナーは管理者で動き、Vulkan のローダーは管理者のプロセスでは VK_DRIVER_FILES を見ない。ICD の DLL を直に読む。
     ("lavapipe", "vk", os.path.join(mesa, "vulkan_lvp.dll"), {}, True),
-    ("swiftshader", "vk", os.path.join(ss, "vk_swiftshader.dll"), {"SWB_TRACE": "1"}, False),
+    # SwiftShader (marl) はスレッドの縛りを自分で付け直すので、核の数は SwiftShader.ini の ThreadCount で決め、縛りはプロセスだけ
+    # (job object で 1 核にすると最初の枚の待ちで止まる、11-30 の診断 2)。
+    ("swiftshader", "vk", os.path.join(ss, "vk_swiftshader.dll"), {}, False),
     ("llvmpipe-gl", "gl", os.path.join(mesa, "opengl32.dll"), {"GALLIUM_DRIVER": "llvmpipe"}, True),
 ]
 if os.path.exists(os.path.join(dxvk, "d3d9.dll")):
@@ -63,6 +65,11 @@ for rnd in range(rounds):
                 if rnd == 0 and cpus == cpu_counts[-1]:
                     args += ["--dump", os.path.join(out, "dumps", f"{arch}-{name}-{scene}.raw")]
                 cwd = dxvk if name.startswith("dxvk") else mesa
+                if name == "swiftshader":
+                    cwd = os.path.join(root, f"ss-ini-{cpus}")
+                    os.makedirs(cwd, exist_ok=True)
+                    open(os.path.join(cwd, "SwiftShader.ini"), "w").write(f"[Processor]\nThreadCount={cpus}\n")
+                    args += ["--affinity", "proc"]
                 t0 = time.time()
                 try:
                     p = subprocess.run(args, env=env, cwd=cwd, capture_output=True, text=True, timeout=60 if "SWB_TRACE" in extra else 180)

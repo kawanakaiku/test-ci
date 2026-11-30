@@ -1,0 +1,67 @@
+name: CPU の描き手の速さ (WARP・lavapipe・SwiftShader・llvmpipe)
+on:
+  push:
+    branches: [swraster]
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 描き手を絞る (コンマ区切り、空で全部)
+        required: false
+        default: ''
+      rounds:
+        description: 回数
+        required: false
+        default: '2'
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          architecture: ${{ matrix.arch }}
+      - name: ランナーの CPU と OS の DLL
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          & {
+            [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+            [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
+            Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber
+            Get-CimInstance Win32_Processor | Format-List Name, Manufacturer, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, CurrentClockSpeed, L2CacheSize, L3CacheSize, Architecture
+            Get-CimInstance Win32_ComputerSystem | Format-List Manufacturer, Model, TotalPhysicalMemory
+            Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion
+            foreach ($name in @('d3d10warp.dll','d3d9on12.dll','d3d9.dll','d3d11.dll','d3d12.dll','d3d12core.dll','dxgi.dll','d3dcompiler_47.dll','vulkan-1.dll','opengl32.dll')) {
+              $path = Join-Path "$env:SystemRoot\System32" $name
+              if (Test-Path $path) { "System32/$name $((Get-Item $path).VersionInfo.FileVersion)" } else { "System32/$name (無し)" }
+            }
+            python -c "import platform, sys; print(platform.machine(), sys.version)"
+          } *>&1 | Tee-Object -FilePath out\sysinfo.txt
+      - name: 公開の配布を取る (Mesa・SwiftShader・DXVK)
+        run: python ci/fetch.py ${{ matrix.arch }} C:\swr
+      - name: 測る
+        env:
+          SWB_ONLY: ${{ github.event.inputs.only }}
+        run: python ci/bench.py ${{ matrix.arch }} bin\swbench-${{ matrix.arch }}.exe C:\swr out ${{ github.event.inputs.rounds || '2' }} 3
+      - name: 結果を残す
+        if: always()
+        shell: pwsh
+        run: Copy-Item C:\swr\sources.txt out\ -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swraster-${{ matrix.arch }}
+          path: out

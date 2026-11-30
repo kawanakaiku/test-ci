@@ -1,0 +1,13 @@
+mingw-w64-clang-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst 6f22a64727816c9d9c8289bac9493a3c50691da678de22489d0545114568bb90
+mingw-w64-clang-x86_64-libc++-runtime-23.1.6-2-any.pkg.tar.zst 959e157e201d521fb23e5ce60d72b948fa37eb0d9a101f52405d4b8de7d98304
+mingw-w64-clang-x86_64-libffi-3.8.2-1-any.pkg.tar.zst e401c8efee63e5ce76b977545f7e2ff4cc35c706a69b9c11d8888c611291d52f
+mingw-w64-clang-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst 8d16ca846553838f36ea4098dc543e0261bc248f77228d6765f3419a2dfd48da
+mingw-w64-clang-x86_64-libsystre-1.0.2-3-any.pkg.tar.zst 0158a1f32f17d8b68ad7f813df41dfbd453d7120c078326f5a4a328fb7eb1d4a
+mingw-w64-clang-x86_64-libtre-0.9.0-2-any.pkg.tar.zst ce8b27b32545029dd072fb481ae0427f3b8ef34128f9a6b9c12fdbd1c85f5c47
+mingw-w64-clang-x86_64-libxml2-2.15.4-3-any.pkg.tar.zst 10fecf310113c94e1c318b54a42647b58d6d9df4cfa5673de56a5a7ad1f7af18
+mingw-w64-clang-x86_64-llvm-libs-23.1.6-2-any.pkg.tar.zst 992948ac01628a3a415659f158d0ac01fb63c23a5493a8355727179e145b686c
+mingw-w64-clang-x86_64-mesa-26.3.1-1-any.pkg.tar.zst 16a563d25b13bb4bc2791f5d633c2788e6630003b789243968c020b02a6e4eda
+mingw-w64-clang-x86_64-spirv-tools-3~1.4.363.0-1-any.pkg.tar.zst 36cc50416ce16081510b196e7fabdb07fd2220f54d21e3290d87b90db797ddd0
+mingw-w64-clang-x86_64-vulkan-loader-1~1.4.363.0-1-any.pkg.tar.zst 1299c3ffd60fefbb22cb985ea1d81f3a36dd5185f6c5ac8e5ff0e3257b37e2f5
+mingw-w64-clang-x86_64-zlib-1.4-2-any.pkg.tar.zst 346b9f1fec4339ed3a7ca0280de060bdfe8e52294193331c40629ca741a9b109
+mingw-w64-clang-x86_64-zstd-1.6.0-1-any.pkg.tar.zst 2b277df2602e6e862800c261b0bc7fd479b00cc51e20bb2123191536ab10605e

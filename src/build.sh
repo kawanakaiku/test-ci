@@ -13,6 +13,6 @@ for arch in x86_64 aarch64; do
     mkdir -p "$d"
     $arch-w64-mingw32-clang -std=c11 -O2 -Wall -Wno-missing-braces -Wno-unused-function -I"$inc" -I"$here" \
         "$here"/main.c "$here"/vk.c "$here"/d3d11.c "$here"/d3d12.c "$here"/d3d9.c "$here"/gl.c \
-        -o "$d/swbench.exe" -ld3d11 -ld3d12 -ldxgi -luuid -lversion -lgdi32 -luser32 -static
+        -o "$d/swbench.exe" -ld3d11 -ld3d12 -ldxgi -luuid -lversion -lwinmm -lgdi32 -luser32 -static
     echo "$d/swbench.exe $(sha256sum "$d/swbench.exe" | cut -c1-16)"
 done

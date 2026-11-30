@@ -12,6 +12,10 @@ on:
         description: 回数
         required: false
         default: '2'
+      diag:
+        description: 測りの代わりに診断 (ci/diag.py) を流す
+        required: false
+        default: 'false'
 permissions:
   contents: read
 
@@ -52,7 +56,11 @@ jobs:
           } *>&1 | Tee-Object -FilePath out\sysinfo.txt
       - name: 公開の配布を取る (Mesa・SwiftShader・DXVK)
         run: python ci/fetch.py ${{ matrix.arch }} C:\swr
+      - name: 診断
+        if: github.event.inputs.diag == 'true'
+        run: python ci/diag.py ${{ matrix.arch }} bin\swbench-${{ matrix.arch }}.exe C:\swr out
       - name: 測る
+        if: github.event.inputs.diag != 'true'
         env:
           SWB_ONLY: ${{ github.event.inputs.only }}
         run: python ci/bench.py ${{ matrix.arch }} bin\swbench-${{ matrix.arch }}.exe C:\swr out ${{ github.event.inputs.rounds || '2' }} 3

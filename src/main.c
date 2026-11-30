@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <tlhelp32.h>
+#include <timeapi.h>
 
 struct workload wl;
 uint32_t sprite_pixels[TEX * TEX];
@@ -277,17 +278,21 @@ static void cpu_name(char *out, size_t size, DWORD *mhz)
     for (char *c = out; *c; c++) if (*c == ' ' && c[1] == ' ') memmove(c, c + 1, strlen(c));
 }
 
+/* affinity: 0 = job object + プロセス、1 = プロセスだけ、2 = 縛らない (数だけ記録) */
+static int affinity_mode;
+
 static DWORD_PTR limit_cpus(int n)
 {
     DWORD_PTR mask = 0;
     if (n <= 0 || n > nlogical) n = nlogical;
     for (int i = 0; i < n; i++) mask |= order[i];
-    HANDLE job = CreateJobObjectA(NULL, NULL);
+    if (affinity_mode == 2) return mask;
+    HANDLE job = affinity_mode == 0 ? CreateJobObjectA(NULL, NULL) : NULL;
     JOBOBJECT_BASIC_LIMIT_INFORMATION info = {0};
     info.LimitFlags = JOB_OBJECT_LIMIT_AFFINITY;
     info.Affinity = mask;
-    if (!job || !SetInformationJobObject(job, JobObjectBasicLimitInformation, &info, sizeof(info))
-            || !AssignProcessToJobObject(job, GetCurrentProcess()))
+    if (affinity_mode == 0 && (!job || !SetInformationJobObject(job, JobObjectBasicLimitInformation, &info, sizeof(info))
+            || !AssignProcessToJobObject(job, GetCurrentProcess())))
         printf("NOTE job object affinity failed: %lu\n", GetLastError());
     if (!SetProcessAffinityMask(GetCurrentProcess(), mask))
         printf("NOTE SetProcessAffinityMask failed: %lu\n", GetLastError());
@@ -340,7 +345,7 @@ static int cmp_double(const void *a, const void *b)
 int main(int argc, char **argv)
 {
     const char *api = argc > 1 ? argv[1] : "", *dll = "", *scene = "scene1", *dump = NULL, *label = "";
-    int cpus = 0, warmup = 3, max_frames = 300, min_frames = 5;
+    int cpus = 0, warmup = 3, max_frames = 300, min_frames = 5, timer = 1;
     double seconds = 3.0;
     setvbuf(stdout, NULL, _IONBF, 0);
     for (int i = 2; i + 1 < argc; i += 2) {
@@ -350,6 +355,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--seconds")) seconds = atof(argv[i + 1]);
         else if (!strcmp(argv[i], "--frames")) max_frames = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--warmup")) warmup = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--timer")) timer = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--affinity"))
+            affinity_mode = !strcmp(argv[i + 1], "proc") ? 1 : !strcmp(argv[i + 1], "none") ? 2 : 0;
         else if (!strcmp(argv[i], "--dump")) dump = argv[i + 1];
         else if (!strcmp(argv[i], "--label")) label = argv[i + 1];
         else fail("unknown option %s", argv[i]);
@@ -360,6 +368,8 @@ int main(int argc, char **argv)
         !strcmp(api, "gl") ? &backend_gl : NULL;
     if (!bk) fail("usage: swbench vk|d3d11|d3d12|d3d9|gl [--dll x] [--scene chain3|chain5|scene1..3] [--cpus n] [--seconds s] [--dump f]");
 
+    /* WARP の D3D11・D3D9 は待ちが Windows の時計の刻み (既定 15.6 ms) に揃う。既定で 1 ms にする (--timer 0 で外す)。 */
+    if (timer > 0) timeBeginPeriod(timer);
     topology();
     char cpu[128];
     DWORD mhz;
@@ -423,11 +433,11 @@ int main(int argc, char **argv)
     printf("RESULT label=%s api=%s scene=%s cpus=%d mask=%#llx frames=%d ms_med=%.3f ms_mean=%.3f ms_min=%.3f"
            " cpu_ms_per_frame=%.3f cores_used=%.2f draw_mpix_per_frame=%.4f clear_mpix_per_frame=%.4f"
            " mpix_s=%.2f mpix_s_med=%.2f threads_active=%d top_thread=%.2f passes=%d draws=%d init_ms=%.0f"
-           " hash=%08x size=%dx%d logical=%d cores=%d cpu_mhz=%lu\n",
+           " hash=%08x size=%dx%d logical=%d cores=%d cpu_mhz=%lu timer=%d affinity=%s\n",
            label, api, scene, used, (unsigned long long)mask, frames, med, mean, frame_ms[0],
            cpu_ms / frames, cpu_ms / wall, wl.draw_pixels / 1e6, wl.clear_pixels / 1e6,
            wl.draw_pixels * frames / (wall * 1000), wl.draw_pixels / (med * 1000),
-           active, top / wall, wl.passes, wl.draws, init_ms, hash, t->w, t->h, nlogical, ncores, mhz);
+           active, top / wall, wl.passes, wl.draws, init_ms, hash, t->w, t->h, nlogical, ncores, mhz, timer, affinity_mode == 0 ? "job" : affinity_mode == 1 ? "proc" : "none");
     printf("DRIVER label=%s api=%s driver=%s note=%s cpu=%s\n", label, api, r.driver, r.note, cpu);
     /* 実際に読み込まれた描き手の DLL の場所。 */
     static const char *mods[] = {"vulkan-1.dll", "vulkan_lvp.dll", "vk_swiftshader.dll", "d3d10warp.dll", "d3d9on12.dll",

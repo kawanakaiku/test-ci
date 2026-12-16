@@ -1,0 +1,37 @@
+name: ltspice-msi-props
+on: push
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: download
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          foreach ($f in 'LTspice64.msi','LTspice64_arm.msi') {
+            Invoke-WebRequest -Uri "https://ltspice.analog.com/software/$f" -OutFile $f
+            Get-FileHash $f | Format-List
+          }
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,BuildNumber,OSArchitecture
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Format-List CurrentMajorVersionNumber,CurrentMinorVersionNumber,CurrentBuildNumber,CurrentBuild,ProductName
+      - name: install
+        shell: pwsh
+        run: |
+          foreach ($f in 'LTspice64.msi','LTspice64_arm.msi') {
+            $p = Start-Process msiexec.exe -ArgumentList "/i $f /qn /l*v $f.log" -Wait -PassThru
+            Write-Host "=== $f exit=$($p.ExitCode)"
+            Select-String -Path "$f.log" -Pattern 'not supported|LaunchCondition|AI_DETECT_MODERNWIN|IsWine|Return value 3|PROPERTY CHANGE.*(VersionNT|WindowsBuild|AiArm64|Msix64|MsiAMD64|Arm64)' | Select-Object -First 60 | ForEach-Object { $_.Line }
+            Write-Host "--- properties"
+            Select-String -Path "$f.log" -Pattern '^Property\(S\): (VersionNT|VersionNT64|WindowsBuild|AiArm64|Msix64|MsiAMD64|Intel|Intel64|Arm64|Arm|MsiArm64|ProcessorArchitecture|Template|SystemFolder|System64Folder|ProgramFilesFolder|ProgramFiles64Folder|CommonFilesFolder|CommonFiles64Folder|MsiNTProductType|ServicePackLevel|VersionMsi|AI_PACKAGE_TYPE|APPDIR)\b' | ForEach-Object { $_.Line }
+            Write-Host "--- all property names (S)"
+            (Select-String -Path "$f.log" -Pattern '^Property\(S\): ([^ ]+) =' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique) -join ' '
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.os }}
+          path: '*.log'

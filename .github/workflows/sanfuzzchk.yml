@@ -11,6 +11,6 @@ jobs:
       - name: probe
         shell: cmd
         run: |
-          for %%s in (msaa update layout view tess dispatch) do probe\probe-x64.exe 11 %%s
+          for %%s in (msaa update layout view tess0 tess1 tess2 tess3 tess4 tess5 dispatch) do probe\probe-x64.exe 11 %%s
           for %%s in (levels fill lock samp prim clear updatetex) do probe\probe-x64.exe 9 %%s
           exit /b 0

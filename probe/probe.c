@@ -156,7 +156,8 @@ static void d3d11(void)
         { 1, 0, D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST, "hs only patch3" }, { 0, 1, D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST, "ds only patch3" },
         { 0, 1, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, "ds only trilist" }, { 1, 0, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, "hs only trilist" },
         { 0, 0, D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST, "none patch3" } };
-    if (want("tess")) for (UINT i = 0; i < ARRAYSIZE(tc); i++) {
+    if (!strncmp(sect, "tess", 4)) for (UINT i = 0; i < ARRAYSIZE(tc); i++) {
+        if (sect[4] && (UINT)(sect[4] - '0') != i) continue; /* tess0…: デバイスを失う組があるので 1 つずつ */
         ID3D11Texture2D *t = tex2d(16, 16, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0, &hr);
         ID3D11RenderTargetView *rv;
         float red[4] = { 1, 0, 0, 1 }; BYTE px[4];

@@ -1,0 +1,17 @@
+name: d3d-invalid-calls-probe
+on:
+  push:
+    branches: [d3d-invalid-calls]
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: d3d11
+        shell: cmd
+        run: probe\probe-x64.exe 11
+      - name: d3d9
+        if: always()
+        shell: cmd
+        run: probe\probe-x64.exe 9

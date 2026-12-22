@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 
+static const char *sect;
+static int want(const char *n) { return !strcmp(sect, n); }
 static ID3D11Device *dev;
 static ID3D11DeviceContext *ctx;
 
@@ -64,6 +66,7 @@ static void d3d11(void)
     printf("D3D11CreateDevice WARP %08lx\n", hr);
     if (FAILED(hr)) return;
 
+    if (want("msaa")) {
     static const struct { UINT mips, layers, samples, misc; const char *n; } ms[] = {
         { 1, 1, 4, 0, "2D 4x mips1" }, { 0, 1, 4, 0, "2D 4x mips0" }, { 2, 1, 4, 0, "2D 4x mips2" },
         { 1, 6, 4, 0, "2Darray6 4x mips1" }, { 0, 6, 4, 0, "2Darray6 4x mips0" },
@@ -76,8 +79,10 @@ static void d3d11(void)
         printf("msaa %-20s hr=%08lx GetDesc.MipLevels=%u\n", ms[i].n, hr, d.MipLevels);
     }
 
+    }
     /* UpdateSubresource: BC1 の 8x8 (4 段)。段 2 は 2x2、段 3 は 1x1 */
-    static const struct { UINT sub, r, b; } up[] = { { 2, 4, 4 }, { 2, 2, 2 }, { 3, 4, 4 }, { 3, 1, 1 }, { 1, 4, 4 }, { 1, 8, 8 }, { 2, 8, 8 } };
+    if (want("update")) {
+    static const struct { UINT sub, r, b; } up[] = { { 2, 4, 4 }, { 2, 2, 2 }, { 3, 4, 4 }, { 3, 1, 1 }, { 1, 4, 4 }, { 0, 8, 8 } };
     for (UINT i = 0; i < ARRAYSIZE(up); i++) {
         ID3D11Texture2D *t = tex2d(8, 8, 4, 1, 1, DXGI_FORMAT_BC1_UNORM, D3D11_BIND_SHADER_RESOURCE, 0, &hr);
         BYTE src[256], out[8];
@@ -99,7 +104,9 @@ static void d3d11(void)
         ID3D11Texture2D_Release(t);
     }
 
+    }
     /* 頂点の形式 */
+    if (want("layout")) {
     ID3DBlob *vsl; {
         static const char v2[] = "float4 main(float4 p : P) : SV_Position { return p; }";
         D3DCompile(v2, sizeof(v2) - 1, NULL, NULL, NULL, "main", "vs_5_0", 0, 0, &vsl, NULL);
@@ -112,7 +119,9 @@ static void d3d11(void)
         printf("layout format %u hr=%08lx\n", lf[i], hr);
     }
 
+    }
     /* 描画対象・UAV の形式 */
+    if (want("view")) {
     static const struct { DXGI_FORMAT tex, view; const char *n; } vf[] = {
         { DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32_FLOAT, "R32T as R32F" }, { DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_D32_FLOAT, "R32T as D32" },
         { DXGI_FORMAT_R16_TYPELESS, DXGI_FORMAT_D16_UNORM, "R16T as D16" }, { DXGI_FORMAT_R16_TYPELESS, DXGI_FORMAT_R16_UNORM, "R16T as R16" } };
@@ -130,6 +139,7 @@ static void d3d11(void)
         printf("view %s %s hr=%08lx\n", k ? "uav" : "rtv", vf[i].n, hr);
     }
 
+    }
     /* HS・DS の片方だけの描画。緑が出れば描いている */
     ID3DBlob *b;
     ID3D11VertexShader *vs; ID3D11PixelShader *ps; ID3D11HullShader *hs; ID3D11DomainShader *ds; ID3D11ComputeShader *cs;
@@ -146,7 +156,7 @@ static void d3d11(void)
         { 1, 0, D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST, "hs only patch3" }, { 0, 1, D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST, "ds only patch3" },
         { 0, 1, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, "ds only trilist" }, { 1, 0, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, "hs only trilist" },
         { 0, 0, D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST, "none patch3" } };
-    for (UINT i = 0; i < ARRAYSIZE(tc); i++) {
+    if (want("tess")) for (UINT i = 0; i < ARRAYSIZE(tc); i++) {
         ID3D11Texture2D *t = tex2d(16, 16, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0, &hr);
         ID3D11RenderTargetView *rv;
         float red[4] = { 1, 0, 0, 1 }; BYTE px[4];
@@ -168,7 +178,7 @@ static void d3d11(void)
 
     /* Dispatch の上限 */
     static const UINT dn[][3] = { { 65535, 1, 1 }, { 65536, 1, 1 }, { 1, 65536, 1 }, { 1, 1, 65536 }, { 70000, 1, 1 } };
-    for (UINT i = 0; i < ARRAYSIZE(dn); i++) {
+    if (want("dispatch")) for (UINT i = 0; i < ARRAYSIZE(dn); i++) {
         D3D11_BUFFER_DESC bd = { 16, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0 };
         D3D11_UNORDERED_ACCESS_VIEW_DESC ud = { .Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER };
         ID3D11Buffer *u, *s; ID3D11UnorderedAccessView *uv; UINT z[4] = {0}; D3D11_MAPPED_SUBRESOURCE m;
@@ -199,7 +209,7 @@ static void d3d9(void)
     IDirect3D9_GetAdapterIdentifier(d, 0, 0, &id);
     printf("D3D9 CreateDevice %08lx (%s)\n", hr, id.Description);
     if (FAILED(hr)) return;
-    for (int pool = 0; pool < 3; pool++) {
+    if (want("levels")) for (int pool = 0; pool < 3; pool++) {
         static const UINT lv[] = { 0, 7, 8, 100 };
         for (UINT i = 0; i < 4; i++) {
             IDirect3DTexture9 *t = NULL; IDirect3DCubeTexture9 *c = NULL; IDirect3DVolumeTexture9 *o = NULL;
@@ -215,7 +225,7 @@ static void d3d9(void)
     IDirect3DDevice9_CreateOffscreenPlainSurface(v, 32, 32, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &op, NULL);
     IDirect3DDevice9_CreateOffscreenPlainSurface(v, 32, 32, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &sys, NULL);
     static const RECT rc[] = { { 0, 0, 32, 32 }, { 0, 0, 33, 32 }, { 16, 16, 64, 64 }, { -4, 0, 16, 16 }, { 16, 16, 8, 8 }, { 8, 8, 8, 8 }, { 40, 40, 50, 50 } };
-    for (UINT i = 0; i < ARRAYSIZE(rc); i++) {
+    if (want("fill")) for (UINT i = 0; i < ARRAYSIZE(rc); i++) {
         HRESULT h2; D3DLOCKED_RECT l; DWORD px = 0;
         IDirect3DDevice9_ColorFill(v, rt, NULL, 0xff000000);
         hr = IDirect3DDevice9_ColorFill(v, rt, &rc[i], 0xff00ff00);
@@ -224,38 +234,47 @@ static void d3d9(void)
         if (SUCCEEDED(IDirect3DSurface9_LockRect(sys, &l, NULL, D3DLOCK_READONLY))) { px = ((DWORD *)((BYTE *)l.pBits + 20 * l.Pitch))[20]; IDirect3DSurface9_UnlockRect(sys); }
         printf("colorfill (%ld,%ld,%ld,%ld) rt=%08lx plain=%08lx px(20,20)=%08lx\n", rc[i].left, rc[i].top, rc[i].right, rc[i].bottom, hr, h2, px);
     }
-    for (int pool = 0; pool < 3; pool++) {
+    if (want("lock")) for (int pool = 0; pool < 3; pool++) {
         static const UINT off[] = { 0, 64, 1024, 1025, 4096 };
         IDirect3DVertexBuffer9 *vb = NULL;
         IDirect3DDevice9_CreateVertexBuffer(v, 1024, 0, 0, pool, &vb, NULL);
+        char *base = NULL;
+        IDirect3DVertexBuffer9_Lock(vb, 0, 0, (void **)&base, 0); IDirect3DVertexBuffer9_Unlock(vb);
         for (UINT i = 0; i < 5; i++) for (UINT s = 0; s < 2; s++) {
             void *p = NULL;
             hr = IDirect3DVertexBuffer9_Lock(vb, off[i], s ? 64 : 0, &p, 0);
-            printf("lock pool%d off=%u size=%u hr=%08lx p=%d\n", pool, off[i], s ? 64 : 0, hr, !!p);
+            printf("lock pool%d off=%u size=%u hr=%08lx p-base=%ld\n", pool, off[i], s ? 64 : 0, hr, p ? (long)((char *)p - base) : -1L);
             if (SUCCEEDED(hr)) IDirect3DVertexBuffer9_Unlock(vb);
         }
     }
     static const DWORD st[] = { 0, 1, 13, 14, 100 };
-    for (UINT i = 0; i < 5; i++) {
+    if (want("samp")) for (UINT i = 0; i < 5; i++) {
         DWORD val = 0x1234;
         HRESULT h2 = IDirect3DDevice9_GetSamplerState(v, 0, st[i], &val);
         hr = IDirect3DDevice9_SetSamplerState(v, 0, st[i], 1);
-        printf("samplerstate %lu set=%08lx get=%08lx\n", st[i], hr, h2);
+        printf("samplerstate %lu set=%08lx get=%08lx val=%lx\n", st[i], hr, h2, val);
     }
     float vtx[3][4] = { { 0, 0, 0.5f, 1 }, { 60, 0, 0.5f, 1 }, { 0, 60, 0.5f, 1 } };
     WORD ix[3] = { 0, 1, 2 };
     IDirect3DDevice9_SetFVF(v, D3DFVF_XYZRHW);
     IDirect3DDevice9_BeginScene(v);
-    for (int p = 0; p < 9; p++) {
+    if (want("prim")) for (int p = 0; p < 8; p++) {
         hr = IDirect3DDevice9_DrawPrimitiveUP(v, p, 1, vtx, 16);
         HRESULT h2 = IDirect3DDevice9_DrawIndexedPrimitiveUP(v, p, 0, 3, 1, ix, D3DFMT_INDEX16, vtx, 16);
-        printf("primtype %d up=%08lx indexedup=%08lx\n", p, hr, h2);
+        IDirect3DVertexBuffer9 *vb = NULL; IDirect3DIndexBuffer9 *ib = NULL; void *m;
+        IDirect3DDevice9_CreateVertexBuffer(v, 4096, 0, D3DFVF_XYZRHW, D3DPOOL_MANAGED, &vb, NULL);
+        IDirect3DDevice9_CreateIndexBuffer(v, 4096, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib, NULL);
+        IDirect3DVertexBuffer9_Lock(vb, 0, 0, &m, 0); memset(m, 0, 4096); IDirect3DVertexBuffer9_Unlock(vb);
+        IDirect3DIndexBuffer9_Lock(ib, 0, 0, &m, 0); memset(m, 0, 4096); IDirect3DIndexBuffer9_Unlock(ib);
+        IDirect3DDevice9_SetStreamSource(v, 0, vb, 0, 16); IDirect3DDevice9_SetIndices(v, ib);
+        HRESULT h3 = IDirect3DDevice9_DrawPrimitive(v, p, 0, 1), h4 = IDirect3DDevice9_DrawIndexedPrimitive(v, p, 0, 0, 3, 0, 1);
+        printf("primtype %d up=%08lx indexedup=%08lx draw=%08lx drawindexed=%08lx\n", p, hr, h2, h3, h4);
     }
     IDirect3DDevice9_EndScene(v);
     /* Clear: 面の外・負の矩形。中心の画素と (0,0) を見る */
     static const D3DRECT cr[] = { { -8, -8, 8, 8 }, { 100, 100, 200, 200 }, { 24, 24, 100, 100 }, { 16, 16, 8, 8 } };
     IDirect3DDevice9_SetRenderTarget(v, 0, rt);
-    for (UINT i = 0; i < 4; i++) {
+    if (want("clear")) for (UINT i = 0; i < 4; i++) {
         D3DLOCKED_RECT l; DWORD a = 0, b = 0;
         IDirect3DDevice9_ColorFill(v, rt, NULL, 0xff000000);
         hr = IDirect3DDevice9_Clear(v, 1, &cr[i], D3DCLEAR_TARGET, 0xff00ff00, 0, 0);
@@ -265,7 +284,7 @@ static void d3d9(void)
     }
     /* UpdateTexture 5x5x3 -> 6x6x3 と 4x4x3 -> 4x4x3 */
     static const UINT ut[][2] = { { 5, 6 }, { 5, 5 }, { 4, 8 }, { 8, 4 } };
-    for (UINT i = 0; i < 4; i++) {
+    if (want("updatetex")) for (UINT i = 0; i < 4; i++) {
         IDirect3DTexture9 *s = NULL, *t = NULL;
         IDirect3DDevice9_CreateTexture(v, ut[i][0], ut[i][0], 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &s, NULL);
         IDirect3DDevice9_CreateTexture(v, ut[i][1], ut[i][1], 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, NULL);
@@ -277,7 +296,9 @@ static void d3d9(void)
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (argc > 1 && !strcmp(argv[1], "9")) d3d9(); else d3d11();
-    printf("done\n");
-    return 0;
+    if (argc < 3) return 2;
+    sect = argv[2];
+    if (!strcmp(argv[1], "9")) d3d9(); else d3d11();
+    printf("done %s\n", sect);
+    ExitProcess(0);
 }

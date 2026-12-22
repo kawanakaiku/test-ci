@@ -8,10 +8,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: d3d11
+      - name: probe
         shell: cmd
-        run: probe\probe-x64.exe 11
-      - name: d3d9
-        if: always()
-        shell: cmd
-        run: probe\probe-x64.exe 9
+        run: |
+          for %%s in (msaa update layout view tess dispatch) do probe\probe-x64.exe 11 %%s
+          for %%s in (levels fill lock samp prim clear updatetex) do probe\probe-x64.exe 9 %%s
+          exit /b 0

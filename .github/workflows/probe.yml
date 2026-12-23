@@ -18,8 +18,8 @@ jobs:
           (Get-CimInstance Win32_OperatingSystem).Caption + ' ' + [Environment]::OSVersion.VersionString
           Test-Path C:\Windows\System32\IME\IMEJP
           (Get-WinUserLanguageList | % { $_.LanguageTag + '=' + ($_.InputMethodTips -join '+') }) -join ';'
-          query user
           try { Get-WindowsCapability -Online -Name 'Language.*ja-JP*' | % { "$($_.Name) $($_.State)" } } catch { "cap: $_" }
+          exit 0
       - name: enable Japanese on this throwaway machine
         shell: powershell
         timeout-minutes: 15
@@ -36,7 +36,7 @@ jobs:
         run: |
           $exe = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'imeprobe-arm64.exe' } else { 'imeprobe.exe' }
           & probe\layouts.exe l.txt | Out-Null; Start-Sleep 1; Get-Content l.txt
-          foreach ($k in 'edit','rich','imm','def','tsf') {
+          foreach ($k in 'edit') {
             $p = Start-Process -FilePath "probe\$exe" -ArgumentList "-m win -k $k -w 200 -o t-$k.txt" -PassThru
             if (-not $p.WaitForExit(170000)) { $p.Kill(); "TIMEOUT $k" }
             "exit $k $($p.ExitCode)"; Get-Content "t-$k.txt" -TotalCount 24 -Encoding utf8

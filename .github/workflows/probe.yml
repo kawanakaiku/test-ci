@@ -1,0 +1,49 @@
+name: IME messages
+on:
+  push:
+    branches: [imeinput-probe]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: os and IME
+        shell: powershell
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption + ' ' + [Environment]::OSVersion.VersionString
+          Test-Path C:\Windows\System32\IME\IMEJP
+          (Get-WinUserLanguageList | % { $_.LanguageTag + '=' + ($_.InputMethodTips -join '+') }) -join ';'
+          query user
+          try { Get-WindowsCapability -Online -Name 'Language.*ja-JP*' | % { "$($_.Name) $($_.State)" } } catch { "cap: $_" }
+      - name: enable Japanese on this throwaway machine
+        shell: powershell
+        timeout-minutes: 15
+        run: |
+          if (-not (Test-Path C:\Windows\System32\IME\IMEJP\imjptip.dll)) { try { Add-WindowsCapability -Online -Name 'Language.Basic~~~ja-JP~0.0.1.0' | Out-String } catch { "add: $_" } }
+          Get-ChildItem C:\Windows\System32\IME\IMEJP -ErrorAction SilentlyContinue | % Name
+          $l = New-WinUserLanguageList ja-JP; $l | % { $_.InputMethodTips -join '+' }
+          Set-WinUserLanguageList $l -Force
+          Set-WinDefaultInputMethodOverride -InputTip '0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}'
+          Start-Process ctfmon.exe -ErrorAction SilentlyContinue; Start-Sleep 3
+          (Get-WinUserLanguageList | % { $_.LanguageTag + '=' + ($_.InputMethodTips -join '+') }) -join ';'
+      - name: probe
+        shell: powershell
+        run: |
+          $exe = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'imeprobe-arm64.exe' } else { 'imeprobe.exe' }
+          & probe\layouts.exe l.txt | Out-Null; Start-Sleep 1; Get-Content l.txt
+          foreach ($k in 'edit','rich','imm','def','tsf') {
+            $p = Start-Process -FilePath "probe\$exe" -ArgumentList "-m win -k $k -w 200 -o t-$k.txt" -PassThru
+            if (-not $p.WaitForExit(170000)) { $p.Kill(); "TIMEOUT $k" }
+            "exit $k $($p.ExitCode)"; Get-Content "t-$k.txt" -TotalCount 24 -Encoding utf8
+          }
+          Get-Process | ? { $_.ProcessName -match 'ctfmon|TextInput|IMEJP|explorer' } | % ProcessName
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: t-${{ matrix.os }}
+          path: "*.txt"

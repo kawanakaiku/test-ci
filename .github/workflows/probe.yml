@@ -1,4 +1,4 @@
-name: IME messages
+name: IME in WPF
 on:
   push:
     branches: [imeinput-probe]
@@ -7,8 +7,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm]
-        kind: [edit, rich, imm, def, tsf]
+        os: [windows-latest]
+        kind: [wpf]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -35,15 +35,15 @@ jobs:
       - name: probe
         shell: powershell
         run: |
-          $exe = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'imeprobe-arm64.exe' } else { 'imeprobe.exe' }
+          Add-Type -Name U -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);'
+          "SM_IMMENABLED $([W.U]::GetSystemMetrics(82)) SM_DBCSENABLED $([W.U]::GetSystemMetrics(42))"
           & probe\layouts.exe l.txt | Out-Null; Start-Sleep 1; Get-Content l.txt
-          foreach ($k in '${{ matrix.kind }}') {
-            (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
-            $p = Start-Process -FilePath "probe\$exe" -ArgumentList "-m win -k $k -w 200 -o t-$k.txt" -PassThru
-            if (-not $p.WaitForExit(170000)) { $p.Kill(); "TIMEOUT $k" }
-            "exit $k $($p.ExitCode)"; Get-Content "t-$k.txt" -TotalCount 24 -Encoding utf8
-          }
-          Get-Process | ? { $_.ProcessName -match 'ctfmon|TextInput|IMEJP|explorer' } | % ProcessName
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
+          $c = 'ime','n:commit','K:41','K:49','K:0d','x:end','n:cancel','K:41','K:49','K:1b','K:1b','x:end','n:convert','K:41','K:49','K:20','K:0d','x:end','n:focus','K:41','K:49','x:other','x:back','K:55','K:0d','x:end','quit'
+          [IO.File]::WriteAllText("$pwd\cmd.txt", ($c -join "`n") + "`n")
+          $p = Start-Process dotnet -ArgumentList 'probe\wpfime.dll wpf.txt cmd.txt' -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); 'TIMEOUT' }
+          Get-Content wpf.txt -Encoding utf8
       - uses: actions/upload-artifact@v4
         if: always()
         with:

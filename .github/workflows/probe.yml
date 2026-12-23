@@ -7,7 +7,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm, windows-2022]
+        os: [windows-latest, windows-11-arm]
+        kind: [edit, rich, imm, def, tsf]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -36,7 +37,8 @@ jobs:
         run: |
           $exe = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'imeprobe-arm64.exe' } else { 'imeprobe.exe' }
           & probe\layouts.exe l.txt | Out-Null; Start-Sleep 1; Get-Content l.txt
-          foreach ($k in 'edit') {
+          foreach ($k in '${{ matrix.kind }}') {
+            (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
             $p = Start-Process -FilePath "probe\$exe" -ArgumentList "-m win -k $k -w 200 -o t-$k.txt" -PassThru
             if (-not $p.WaitForExit(170000)) { $p.Kill(); "TIMEOUT $k" }
             "exit $k $($p.ExitCode)"; Get-Content "t-$k.txt" -TotalCount 24 -Encoding utf8
@@ -45,5 +47,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: t-${{ matrix.os }}
+          name: t-${{ matrix.os }}-${{ matrix.kind }}
           path: "*.txt"

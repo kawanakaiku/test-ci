@@ -1,0 +1,25 @@
+name: uianim
+on: push
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          curl.exe -sSLo se.exe https://github.com/SubtitleEdit/subtitleedit/releases/download/v5.5.0/SubtitleEdit-Windows-x64-Setup.exe
+          curl.exe -sSLo net.exe https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.15/windowsdesktop-runtime-10.0.15-win-x64.exe
+          Start-Process .\net.exe -ArgumentList '/install','/quiet','/norestart' -Wait
+          Start-Process .\se.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          Copy-Item px_dcomp.dll 'C:\Program Files\Subtitle Edit\dcomp.dll'
+          .\cur.exe 1 1
+          $p = Start-Process 'C:\Program Files\Subtitle Edit\SubtitleEdit.exe' -PassThru
+          Start-Sleep 15
+          $w = New-Object -ComObject WScript.Shell
+          foreach ($round in 1..2) {
+            foreach ($i in 1..2) { $p.Refresh(); $c = $p.CPU; Start-Sleep 4; $p.Refresh(); "probe round=$round cpu=$([math]::Round(($p.CPU-$c)*25,1))%" }
+            .\lw.exe | Select-String 'vis=1.*Avalonia' | ForEach-Object { "probe win $_" }
+            [void]$w.AppActivate('Download FFmpeg?'); Start-Sleep 1; $w.SendKeys('{ESC}'); Start-Sleep 2
+          }
+          Get-Content C:\px.log | Select-Object -Last 45

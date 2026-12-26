@@ -57,6 +57,7 @@ class Op(IntEnum):
     MOVA = 46
     DEFB = 47
     DEFI = 48
+    TEXCOORD = 64
     EXPP = 78
     LOGP = 79
     CND = 80
@@ -98,7 +99,7 @@ MATRIX = {Op.M4X4: (4, 4), Op.M4X3: (4, 3), Op.M3X4: (3, 4),
 # (書き込み先の数、読み出し元の数)。DCL と DEF 類は別の形式。
 ARITY = {op: (1, 1) for op in (
     Op.MOV, Op.MOVA, Op.RCP, Op.RSQ, Op.EXP, Op.LOG, Op.EXPP, Op.LOGP,
-    Op.LIT, Op.FRC, Op.ABS, Op.NRM, Op.SGN, Op.SINCOS,
+    Op.LIT, Op.FRC, Op.ABS, Op.NRM, Op.SGN, Op.SINCOS, Op.TEXCOORD,
 )}
 ARITY.update({op: (1, 2) for op in (
     Op.ADD, Op.SUB, Op.MUL, Op.DP3, Op.DP4, Op.MIN, Op.MAX, Op.SLT, Op.SGE,
@@ -232,6 +233,8 @@ def decode(words):
             src, predicate = (), None
         else:
             ndst, nsrc = ARITY[op]
+            if op == Op.TEXCOORD and minor < 4:
+                nsrc = 0
             if major == 2 and op in (Op.SINCOS, Op.SGN):
                 nsrc = 3
             dst = parameter(True) if ndst else None
@@ -389,7 +392,7 @@ def control_targets(instructions):
     return exits, backs, labels
 
 
-def execute(shader, constants=(), inputs=(), *, constant_limit=None, partial="full",
+def execute(shader, constants=(), inputs=(), *, texcoords=(), constant_limit=None, partial="full",
             address="nearest", special="document", budget=4096):
     """1 頂点または 1 フラグメントを実行し、書き出したレジスターを返す。"""
     from dataclasses import replace
@@ -399,6 +402,7 @@ def execute(shader, constants=(), inputs=(), *, constant_limit=None, partial="fu
                           if shader.pixel else (96 if shader.major == 1 else 256))
     regs = {(Reg.C, i): tuple(map(f32, v)) for i, v in enumerate(constants)}
     regs.update({(Reg.V, i): tuple(map(f32, v)) for i, v in enumerate(inputs)})
+    coords = tuple(tuple(map(f32, v)) for v in texcoords)
     instructions = shader.instructions
     exits, backs, labels = control_targets(instructions)
     loops, calls = [], []
@@ -414,14 +418,27 @@ def execute(shader, constants=(), inputs=(), *, constant_limit=None, partial="fu
         if file == Reg.C and not 0 <= index < constant_limit:
             return ZERO
         value = regs.get((file, index), ZERO if file in (Reg.C, Reg.B, Reg.I) else NAN)
-        if shader.pixel and shader.major == 1 and file == Reg.V:
-            value = tuple(saturate(x) for x in value)
+        if shader.pixel and shader.major == 1:
+            if file == Reg.V:
+                value = tuple(saturate(x) for x in value)
+            if file == Reg.C:
+                value = tuple(max(-1., min(1., x)) for x in value)
+            if file == Reg.A and shader.minor == 4:
+                value = coords[index]
+        if operand.modifier in (9, 10):
+            projected = modify_source(operand, value)
+            return tuple(projected[i] for i in operand.swizzle)
         return modify_source(operand, tuple(value[i] for i in operand.swizzle))
 
     def result(inst):
         dst, op = inst.dst, inst.op
         src = tuple(read(s) for s in inst.src)
-        if op in MATRIX:
+        if op == Op.TEXCOORD:
+            if shader.minor == 4:
+                value = src[0][:3] + (math.nan,)
+            else:
+                value = tuple(saturate(x) for x in coords[dst.index][:3]) + (1.,)
+        elif op in MATRIX:
             n, rows = MATRIX[op]
             a, b = inst.src
             value = tuple(dot(src[0], read(replace(b, index=b.index+i)), n)
@@ -457,8 +474,6 @@ def execute(shader, constants=(), inputs=(), *, constant_limit=None, partial="fu
     for inst in instructions:
         if inst.op == Op.DEF:
             value = tuple(map(word_float, inst.literal))
-            if shader.pixel and shader.major == 1:
-                value = tuple(max(-1., min(1., x)) for x in value)
         elif inst.op == Op.DEFI:
             value = tuple(x if x < 2**31 else x - 2**32 for x in inst.literal)
         elif inst.op == Op.DEFB:
@@ -474,8 +489,12 @@ def execute(shader, constants=(), inputs=(), *, constant_limit=None, partial="fu
             raise ValueError("解釈の命令数が上限に達した")
         inst = instructions[pc]
         op = inst.op
-        if op in (*IMMEDIATES, Op.NOP, Op.DCL, Op.LABEL, Op.PHASE, Op.ENDIF):
+        if op in (*IMMEDIATES, Op.NOP, Op.DCL, Op.LABEL, Op.ENDIF):
             pass
+        elif op == Op.PHASE:
+            for dest_key, value in regs.items():
+                if dest_key[0] == Reg.R:
+                    regs[dest_key] = value[:3] + (math.nan,)
         elif op in (Op.IF, Op.IFC):
             a = read(inst.src[0])[0]
             taken = a if op == Op.IF else compare(inst.control, a, read(inst.src[1])[0])

@@ -20,21 +20,13 @@ jobs:
         shell: cmd
         run: |
           for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%I\VC\Auxiliary\Build\vcvars64.bat"
-          cl /nologo /std:c11 /O1 /W3 /TC sm3ref\probe.c /link d3d9.lib d3d12.lib dxgi.lib user32.lib ole32.lib uuid.lib
+          cl /nologo /std:c11 /O1 /W3 /TC sm3ref\probe.c /link d3d9.lib user32.lib
       - name: D3D9 と WARP で浮動小数点の画素を読む
         shell: pwsh
         run: |
           python sm3ref/check.py --windows --cases cases.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $failed = $false
-          foreach ($backend in @('native', 'warp')) {
-            Write-Output "===== $backend ====="
-            & .\probe.exe $backend cases.txt | Tee-Object "$backend.txt"
-            if ($LASTEXITCODE) {
-              $failed = $failed -or ($backend -eq 'warp')
-              continue
-            }
-            python sm3ref/check.py --windows --cases cases.txt --read "$backend.txt"
-            Write-Output "comparison-exit=$LASTEXITCODE"
-          }
-          if ($failed) { exit 1 }
+          & .\probe.exe warp cases.txt | Tee-Object warp.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python sm3ref/check.py --windows --cases cases.txt --read warp.txt
+          exit $LASTEXITCODE

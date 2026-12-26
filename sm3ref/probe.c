@@ -1,11 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define COBJMACROS
 #ifdef _WIN32
-#define INITGUID
 #include <windows.h>
-#include <d3d12.h>
-#include <dxgi1_4.h>
-#include <d3d9on12.h>
 #endif
 #include <d3d9.h>
 #include <inttypes.h>
@@ -37,50 +33,6 @@ struct sample {
     float data[4];
 };
 
-#ifdef _WIN32
-typedef IDirect3D9 *(WINAPI *create9on12_fn)(UINT, D3D9ON12_ARGS *, UINT);
-
-static IDirect3D9 *open_warp(ID3D12Device **warp_device)
-{
-    HMODULE module = GetModuleHandleW(L"d3d9.dll");
-    IDXGIFactory4 *factory = NULL;
-    IDXGIAdapter1 *adapter = NULL;
-    ID3D12Device *device = NULL;
-    IDirect3D9 *d3d = NULL;
-    D3D9ON12_ARGS args = {0};
-    create9on12_fn create;
-    HRESULT hr;
-
-    create = (create9on12_fn)GetProcAddress(module, "Direct3DCreate9On12");
-    if (!create) {
-        fprintf(stderr, "Direct3DCreate9On12 export unavailable\n");
-        return NULL;
-    }
-    hr = CreateDXGIFactory1(&IID_IDXGIFactory4, (void **)&factory);
-    if (SUCCEEDED(hr))
-        hr = IDXGIFactory4_EnumWarpAdapter(factory, &IID_IDXGIAdapter1, (void **)&adapter);
-    if (SUCCEEDED(hr))
-        hr = D3D12CreateDevice((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0,
-                              &IID_ID3D12Device, (void **)&device);
-    if (SUCCEEDED(hr)) {
-        args.Enable9On12 = TRUE;
-        args.pD3D12Device = (IUnknown *)device;
-        args.NodeMask = 1;
-        d3d = create(D3D_SDK_VERSION, &args, 1);
-        if (d3d) {
-            *warp_device = device;
-            device = NULL;
-        }
-    } else {
-        fprintf(stderr, "D3D12 WARP %08lx\n", (unsigned long)hr);
-    }
-    if (device) ID3D12Device_Release(device);
-    if (adapter) IDXGIAdapter1_Release(adapter);
-    if (factory) IDXGIFactory4_Release(factory);
-    return d3d;
-}
-#endif
-
 static HRESULT open_device(const char *backend, IDirect3DDevice9 **device)
 {
     D3DPRESENT_PARAMETERS pp = {0};
@@ -94,63 +46,44 @@ static HRESULT open_device(const char *backend, IDirect3DDevice9 **device)
     pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
 #ifdef _WIN32
     IDirect3D9 *d3d;
-    ID3D12Device *warp_device = NULL;
+    BOOL require_warp = !strcmp(backend, "warp");
     D3DADAPTER_IDENTIFIER9 identifier;
     HRESULT hr;
 
-    if (!strcmp(backend, "warp")) {
-        d3d = open_warp(&warp_device);
-    } else if (!strcmp(backend, "native")) {
-        d3d = Direct3DCreate9(D3D_SDK_VERSION);
-    } else {
+    if (!require_warp && strcmp(backend, "native"))
         return E_INVALIDARG;
-    }
+    d3d = Direct3DCreate9(D3D_SDK_VERSION);
     if (!d3d)
         return E_FAIL;
-    if (SUCCEEDED(IDirect3D9_GetAdapterIdentifier(d3d, 0, 0, &identifier)))
-        fprintf(stderr, "adapter=%s vendor=%04lx device=%04lx\n", identifier.Description,
-                (unsigned long)identifier.VendorId, (unsigned long)identifier.DeviceId);
-    pp.hDeviceWindow = CreateWindowExW(0, L"STATIC", L"sm3ref", WS_OVERLAPPEDWINDOW,
-                                      0, 0, 64, 64, NULL, NULL, GetModuleHandleW(NULL), NULL);
-    if (!pp.hDeviceWindow) {
-        IDirect3D9_Release(d3d);
-        if (warp_device) ID3D12Device_Release(warp_device);
-        return E_FAIL;
-    }
-    hr = IDirect3D9_CreateDevice(d3d, 0, D3DDEVTYPE_HAL, pp.hDeviceWindow, flags, &pp, device);
-    IDirect3D9_Release(d3d);
-    if (SUCCEEDED(hr) && !strcmp(backend, "warp")) {
-        IDirect3DDevice9On12 *interop;
-        ID3D12Device *underlying = NULL;
-        hr = IDirect3DDevice9_QueryInterface(*device, &IID_IDirect3DDevice9On12, (void **)&interop);
+    for (UINT adapter = 0; adapter < IDirect3D9_GetAdapterCount(d3d); ++adapter) {
+        hr = IDirect3D9_GetAdapterIdentifier(d3d, adapter, 0, &identifier);
+        if (FAILED(hr))
+            continue;
+        /* Microsoft Basic Render Driver is the system WARP adapter. */
+        BOOL is_warp = identifier.VendorId == 0x1414 && identifier.DeviceId == 0x008c;
+        if (require_warp && !is_warp)
+            continue;
+        pp.hDeviceWindow = CreateWindowExW(0, L"STATIC", L"sm3ref", WS_OVERLAPPEDWINDOW,
+                                          0, 0, 64, 64, NULL, NULL, GetModuleHandleW(NULL), NULL);
+        if (!pp.hDeviceWindow) {
+            IDirect3D9_Release(d3d);
+            return E_FAIL;
+        }
+        hr = IDirect3D9_CreateDevice(d3d, adapter, D3DDEVTYPE_HAL, pp.hDeviceWindow,
+                                    flags, &pp, device);
         if (SUCCEEDED(hr)) {
-            hr = IDirect3DDevice9On12_GetD3D12Device(interop, &IID_ID3D12Device, (void **)&underlying);
-            if (SUCCEEDED(hr)) {
-                IUnknown *requested = NULL, *actual = NULL;
-                hr = ID3D12Device_QueryInterface(warp_device, &IID_IUnknown, (void **)&requested);
-                if (SUCCEEDED(hr))
-                    hr = ID3D12Device_QueryInterface(underlying, &IID_IUnknown, (void **)&actual);
-                if (SUCCEEDED(hr) && requested != actual)
-                    hr = E_FAIL;
-                if (actual) IUnknown_Release(actual);
-                if (requested) IUnknown_Release(requested);
-                ID3D12Device_Release(underlying);
-            }
-            IDirect3DDevice9On12_Release(interop);
+            fprintf(stderr, "backend=%s vendor=%04lx device=%04lx\n",
+                    is_warp ? "d3d9-warp" : "d3d9",
+                    (unsigned long)identifier.VendorId, (unsigned long)identifier.DeviceId);
+            IDirect3D9_Release(d3d);
+            return hr;
         }
-        if (SUCCEEDED(hr))
-            fprintf(stderr, "backend=9on12-warp\n");
-    } else if (SUCCEEDED(hr)) {
-        IDirect3DDevice9On12 *interop;
-        if (SUCCEEDED(IDirect3DDevice9_QueryInterface(*device, &IID_IDirect3DDevice9On12, (void **)&interop))) {
-            fprintf(stderr, "backend=9on12-auto\n");
-            IDirect3DDevice9On12_Release(interop);
-        } else {
-            fprintf(stderr, "backend=d3d9\n");
-        }
+        DestroyWindow(pp.hDeviceWindow);
     }
-    if (warp_device) ID3D12Device_Release(warp_device);
-    return hr;
+    IDirect3D9_Release(d3d);
+    if (require_warp)
+        fprintf(stderr, "No available Microsoft Basic Render Driver\n");
+    return E_FAIL;
 #else
     if (!d9_open(backend, -1))
         return E_FAIL;

@@ -80,11 +80,14 @@ class Case:
     observation: str = ""
     address: str = "nearest"
     check_mask: int = 15
+    windows: bool = False
 
     def expected(self, partial="full"):
         shader = decode(self.code.tokens())
         inputs = (self.data, self.data[::-1]) if shader.pixel else (ZERO, self.data)
-        values = execute(shader, self.constants, inputs, address=self.address, partial=partial)
+        values = execute(shader, self.constants, inputs, texcoords=(self.data,),
+                         constant_limit=None if shader.pixel else 256,
+                         address=self.address, partial=partial)
         output = ((R, 0) if shader.major == 1 else (Reg.COLOR, 0)) if shader.pixel else (
             O, int(shader.major == 3))
         return values[output]
@@ -235,7 +238,38 @@ def targeted():
         code.emit(Op.MOV, dst(R, 1), src(C))
         code.emit(Op.MUL, dst(R, 0, 7), src(R, 1, modifier=2), src(C, 1))
         code.emit(Op.MOV, dst(R, 0, 8), src(R, 1, "w", 6), coissue=True)
-        yield Case(f"{profile}-coissue", code)
+        yield Case(f"{profile}-coissue", code, windows=True)
+
+        code = Code(profile)
+        code.emit(Op.MOV, dst(R), src(C))
+        code.emit(Op.MOV, dst(R, mask=7), src(C, 1))
+        code.emit(Op.MOV, dst(R, mask=8), src(R, swizzle="z"), coissue=True)
+        yield Case(f"{profile}-coissue-blue", code, windows=True, observation="coissue-order")
+
+        code = Code(profile)
+        code.emit(Op.TEXCOORD, dst(A))
+        code.emit(Op.MOV, dst(R), src(A))
+        yield Case(f"{profile}-texcoord", code, data=(-.25, .5, 1.25, .75), windows=True)
+
+    for profile in ("ps11", "ps12", "ps13", "ps14"):
+        for local in (False, True):
+            code = Code(profile)
+            data = (2., -2., 1.125, -.125)
+            if local:
+                code.def_(0, data)
+            code.emit(Op.MOV, dst(R), src(C))
+            yield Case(f"{profile}-{'def' if local else 'api'}-range", code,
+                       (BASIS[0] if local else data,), windows=True)
+
+    for suffix, swizzle, modifier, mask in (("xyz", "xyzw", 0, 7), ("xyw", "xyww", 0, 7),
+                                            ("project", "xyww", 10, 3)):
+        code = Code("ps14")
+        if modifier:
+            code.emit(Op.MOV, dst(R, 1), src(C))
+            code.emit(Op.PHASE)
+        code.emit(Op.TEXCOORD, dst(R, mask=mask), src(A, swizzle=swizzle, modifier=modifier))
+        code.emit(Op.MOV, dst(R, mask=15 ^ mask), src(C))
+        yield Case(f"ps14-texcrd-{suffix}", code, data=(-.25, .5, 1.25, .5), windows=True)
 
     for profile in ("ps20", "ps30"):
         code = Code(profile)
@@ -318,9 +352,10 @@ def targeted():
         if not pixel:
             position(code)
         code.emit(Op.MOV, dst(R), src(C))
-        code.emit(Op.SETP, dst(P), src(C, 1), src(C, 2), control=1)
+        code.emit(Op.MOV, dst(R, 1), src(C, 1))
+        code.emit(Op.SETP, dst(P), src(R, 1), src(C, 2), control=1)
         code.emit(Op.MOV, dst(R, mask=7, modifier=SAT), src(C, 2), pred=src(P, swizzle="xyzw"))
-        code.emit(Op.MAD, dst(R, mask=10), src(R), src(C, 1), src(C, 3),
+        code.emit(Op.MAD, dst(R, mask=10), src(R), src(R, 1), src(C, 3),
                   pred=src(P, swizzle="w", modifier=13))
         output(code)
         yield Case(f"{profile}-predicate", code)
@@ -345,7 +380,7 @@ def choose_cases(args):
         for profile in PROFILES:
             cases.extend(arithmetic(profile, rng, i) for i in range(args.count))
     else:
-        cases = [c for c in cases if c.observation or c.name.endswith("-copy")]
+        cases = [c for c in cases if c.windows or c.observation or c.name.endswith("-copy")]
     if args.match:
         cases = [c for c in cases if any(term in c.name for term in args.match)]
     if not cases:

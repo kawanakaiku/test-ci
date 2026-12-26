@@ -301,7 +301,7 @@ def dot(a, b, n):
     return sum(a[i] * b[i] for i in range(n))
 
 
-def alu(op, src, shader, control, zero_wins):
+def alu(op, src, shader, control):
     a, b, c = (*src, *((NAN,) * (3 - len(src))))
     x, y, z, w = a
     if op in (Op.MOV, Op.MOVA):
@@ -345,7 +345,7 @@ def alu(op, src, shader, control, zero_wins):
         Op.ADD: lambda u, v, t: u + v,
         Op.SUB: lambda u, v, t: u - v,
         Op.MAD: lambda u, v, t: u * v + t,
-        Op.MUL: lambda u, v, t: 0. if zero_wins and (u == 0 or v == 0) else u * v,
+        Op.MUL: lambda u, v, t: u * v,
         Op.MIN: lambda u, v, t: min(u, v),
         Op.MAX: lambda u, v, t: max(u, v),
         Op.SLT: lambda u, v, t: float(u < v),
@@ -391,7 +391,7 @@ def control_targets(instructions):
 
 
 def execute(shader, constants=(), inputs=(), *, texcoords=(), constant_limit=None, partial="full",
-            address="nearest", coissue_order="snapshot", zero_wins=False, budget=4096):
+            address="nearest", coissue_order="snapshot", budget=4096):
     """1 頂点または 1 フラグメントを実行し、書き出したレジスターを返す。"""
     if constant_limit is None:
         constant_limit = ((8 if shader.major == 1 else 32 if shader.major == 2 else 224)
@@ -440,7 +440,7 @@ def execute(shader, constants=(), inputs=(), *, texcoords=(), constant_limit=Non
             value = tuple(dot(src[0], read(replace(b, index=b.index+i)), n)
                           for i in range(rows)) + NAN[rows:]
         else:
-            value = alu(op, src, shader, inst.control, zero_wins)
+            value = alu(op, src, shader, inst.control)
         dest_key = key(dst)
         if dst.file == Reg.A and not shader.pixel:
             rounding = math.floor if address == "floor" else round

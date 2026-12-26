@@ -19,7 +19,6 @@ POS, TEX = 0, 5
 DATA = (.3125, .5, .125, .6875)
 BASIS = ((.25, .5, .75, .875), (-.25, .125, -.5, .25),
          (.625, -.125, .375, -.25), (.875, .75, .625, .5))
-FIXED = (1., 1., 1., 1.)
 ZERO = (0., 0., 0., 0.)
 PROFILES = ("vs11", "vs20", "vs21", "vs30", "ps11", "ps12", "ps13", "ps14", "ps20", "ps21", "ps30")
 
@@ -83,7 +82,6 @@ class Case:
     address: str = "nearest"
     check_mask: int = 15
     coissue_order: str = "snapshot"
-    zero_wins: bool = False
     windows: bool = False
 
     def expected(self, partial="full"):
@@ -92,7 +90,7 @@ class Case:
         values = execute(shader, self.constants, inputs, texcoords=(self.data,),
                          constant_limit=None if shader.pixel else 256,
                          address=self.address, partial=partial,
-                         coissue_order=self.coissue_order, zero_wins=self.zero_wins)
+                         coissue_order=self.coissue_order)
         output = ((R, 0) if shader.major == 1 else (Reg.COLOR, 0)) if shader.pixel else (
             O, int(shader.major == 3))
         return values[output]
@@ -183,7 +181,7 @@ def arithmetic(profile, rng, number):
             ops[Op.SUB] = 2
             if major >= 2:
                 ops[Op.ABS] = 1
-        if pixel or major == 3:
+        if pixel:
             ops[Op.CMP] = 3
         if not pixel:
             ops.update({Op.SLT: 2, Op.SGE: 2})
@@ -195,8 +193,10 @@ def arithmetic(profile, rng, number):
             if not pixel or major == 3:
                 swizzles += ("zzxy",)
             mask = rng.randrange(1, 16)
-            if op == Op.FRC and major == 1:
-                mask = rng.choice((2, 3))
+            if op == Op.FRC:
+                mod &= ~SAT
+                if major == 1:
+                    mask = rng.choice((2, 3))
             modifiers = (0, 1, 11, 12) if major == 3 else (0, 1)
             args = tuple(src(R, rng.randrange(4), rng.choice(swizzles), rng.choice(modifiers))
                          for _ in range(ops[op]))
@@ -243,7 +243,8 @@ def targeted():
                         args += (src(C, 1, "x"),)
                     code.emit(op, dst(R), *args)
                     output(code)
-                    ambiguous = "fp-zero" if n else ""
+                    ambiguous = ("fp-zero" if n and (op in (Op.RCP, Op.RSQ) or
+                                 (op == Op.POW and not pixel and n == 2)) else "")
                     yield Case(f"{profile}-{op.name.lower()}-{n}", code,
                                (value, (-2.,)*4 if n != 1 else ZERO), observation=ambiguous)
             for sign, zero in (("pos", 0.), ("neg", -0.)):
@@ -266,7 +267,7 @@ def targeted():
                 code.emit(Op.MUL, dst(R), src(R), src(C, 0))
                 output(code)
                 yield Case(f"{profile}-pow-zero-times-zero", code, (ZERO, (-2.,)*4),
-                           windows=True, zero_wins=True)
+                           windows=True)
             if major == 3:
                 code = Code(profile) if pixel else vertex_program(profile)
                 if not pixel:
@@ -363,7 +364,7 @@ def targeted():
             position(code)
         code.emit(Op.MOV, dst(R), src(C, 6))
         code.emit(Op.LOOP, None, src(AL), src(I))
-        code.emit(Op.ADD, dst(R), src(R), src(C, 0, offset=src(AL, swizzle="x"))
+        code.emit(Op.ADD, dst(R), src(R), src(C, 0, offset=src(AL))
                   if not pixel else src(C, 1))
         code.emit(Op.ENDLOOP)
         code.emit(Op.CALLNZ, None, src(Reg.LABEL), src(B, 1))
@@ -389,7 +390,7 @@ def targeted():
         code.emit(Op.MOV, dst(R), src(C, 0))
         code.emit(Op.LOOP, None, src(AL), src(I))
         code.emit(Op.REP, None, src(I, 1))
-        code.emit(Op.ADD, dst(R), src(R), src(C, offset=src(AL, swizzle="x"))
+        code.emit(Op.ADD, dst(R), src(R), src(C, offset=src(AL))
                   if not pixel else src(C, 1))
         code.emit(Op.BREAKC, None, src(R, swizzle="y"), src(C, 1, "y"), control=1)
         code.emit(Op.MUL, dst(R, mask=4), src(R), src(C, 2))
@@ -418,13 +419,13 @@ def targeted():
         code.emit(Op.MOV, dst(R), src(C))
         code.emit(Op.LOOP, None, src(AL), src(I))
         code.emit(Op.CALL, None, src(Reg.LABEL))
-        code.emit(Op.ADD, dst(R, mask=12), src(R), src(C, offset=src(AL, swizzle="x")))
+        code.emit(Op.ADD, dst(R, mask=12), src(R), src(C, offset=src(AL)))
         code.emit(Op.ENDLOOP)
         output(code)
         code.emit(Op.RET)
         code.emit(Op.LABEL, None, src(Reg.LABEL))
         code.emit(Op.LOOP, None, src(AL), src(I, 1))
-        code.emit(Op.ADD, dst(R, mask=3), src(R), src(C, offset=src(AL, swizzle="x")))
+        code.emit(Op.ADD, dst(R, mask=3), src(R), src(C, offset=src(AL)))
         code.emit(Op.ENDLOOP)
         code.emit(Op.RET)
         yield Case(f"{profile}-call-nested-loop", code, (*BASIS, *BASIS), windows=True)
@@ -439,7 +440,7 @@ def targeted():
             code.emit(Op.MOV, dst(R, 1), src(V, 1))
             code.emit(Op.SETP, dst(P), src(R, 1), src(C, 0), control=1)
         code.emit(Op.LOOP, None, src(AL), src(I))
-        code.emit(Op.MOV, dst(O, 1), src(C, 1, offset=src(AL, swizzle="x")),
+        code.emit(Op.MOV, dst(O, 1), src(C, 1, offset=src(AL)),
                   pred=src(P) if predicated else (), relative=src(AL))
         code.emit(Op.ENDLOOP)
         yield Case(f"vs30-relative-output-{'pred' if predicated else 'mov'}", code, windows=True)
@@ -462,7 +463,7 @@ def targeted():
         code.defi(0, count, start, step)
         code.emit(Op.MOV, dst(R), src(C))
         code.emit(Op.LOOP, None, src(AL), src(I))
-        code.emit(Op.MAD, dst(R), src(R), src(C, 1), src(V, offset=src(AL, swizzle="x")))
+        code.emit(Op.MAD, dst(R), src(R), src(C, 1), src(V, offset=src(AL)))
         code.emit(Op.ENDLOOP)
         output(code)
         yield Case(f"ps30-input-{count}-{start}-{step}", code, windows=True)

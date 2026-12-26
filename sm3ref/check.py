@@ -1,0 +1,436 @@
+# SPDX-License-Identifier: MIT
+"""合法な命令の組み合わせをバイトコードにし、同じ入力を比較する。"""
+
+import argparse
+from collections import Counter
+from dataclasses import dataclass
+import math
+from pathlib import Path
+import random
+import subprocess
+import sys
+
+from reference import Op, Reg, PP, SAT, decode, execute, float_word, word_float
+
+R, V, C, A, O, I, B, AL, P = (
+    Reg.R, Reg.V, Reg.C, Reg.A, Reg.O, Reg.I, Reg.B, Reg.AL, Reg.P
+)
+POS, TEX = 0, 5
+DATA = (.3125, .5, .125, .6875)
+BASIS = ((.25, .5, .75, .875), (-.25, .125, -.5, .25),
+         (.625, -.125, .375, -.25), (.875, .75, .625, .5))
+FIXED = (1., 1., 1., 1.)
+ZERO = (0., 0., 0., 0.)
+PROFILES = ("vs11", "vs20", "vs21", "vs30", "ps11", "ps12", "ps13", "ps14", "ps20", "ps21", "ps30")
+
+
+def reg(file, index):
+    return 0x80000000 | ((file & 7) << 28) | ((file & 24) << 8) | index
+
+
+def dst(file, index=0, mask=15, modifier=0, shift=0):
+    return reg(file, index) | mask << 16 | modifier << 20 | (shift & 15) << 24
+
+
+def src(file, index=0, swizzle="xyzw", modifier=0, *, offset=None):
+    swizzle = swizzle * 4 if len(swizzle) == 1 else swizzle
+    pattern = sum("xyzw".index(lane) << (2*i) for i, lane in enumerate(swizzle))
+    words = (reg(file, index) | pattern << 16 | modifier << 24,)
+    return words if offset is None else (words[0] | 0x2000, *offset)
+
+
+class Code:
+    def __init__(self, profile):
+        self.profile = profile
+        self.pixel = profile.startswith("ps")
+        self.major = int(profile[-2])
+        self.version = (0xffff0000 if self.pixel else 0xfffe0000) | self.major << 8 | int(profile[-1])
+        self.body = []
+
+    def emit(self, op, dest=None, *args, control=0, pred=(), coissue=False):
+        words = ([] if dest is None else [dest]) + list(pred)
+        for arg in args:
+            words.extend(arg)
+        flags = (bool(pred) << 28) | (coissue << 30)
+        length = len(words) << 24 if self.major > 1 else 0
+        self.body.append((int(op) | control << 16 | length | flags, *words))
+
+    def dcl(self, file, index, usage, usage_index=0):
+        self.emit(Op.DCL, 0x80000000 | usage_index << 16 | usage, (dst(file, index),))
+
+    def def_(self, index, values):
+        self.emit(Op.DEF, dst(C, index), tuple(map(float_word, values)))
+
+    def defi(self, index, count, start=0, step=0):
+        self.emit(Op.DEFI, dst(I, index), tuple(x & 0xffffffff for x in (count, start, step, 0)))
+
+    def defb(self, index, value):
+        self.emit(Op.DEFB, dst(B, index), (int(value),))
+
+    def tokens(self):
+        return (self.version, *(w for instruction in self.body for w in instruction), int(Op.END))
+
+
+@dataclass
+class Case:
+    name: str
+    code: Code
+    constants: tuple = BASIS
+    data: tuple = DATA
+    observation: str = ""
+    address: str = "nearest"
+    check_mask: int = 15
+
+    def expected(self, partial="full"):
+        shader = decode(self.code.tokens())
+        inputs = (self.data, self.data[::-1]) if shader.pixel else (ZERO, self.data)
+        values = execute(shader, self.constants, inputs, address=self.address, partial=partial)
+        output = ((R, 0) if shader.major == 1 else (Reg.COLOR, 0)) if shader.pixel else (
+            O, int(shader.major == 3))
+        return values[output]
+
+    def record(self):
+        vs, ps = ((vs_pass(self.code.major), self.code) if self.code.pixel else
+                  (self.code, ps_pass(self.code.major)))
+        v, p = vs.tokens(), ps.tokens()
+        words = (*v, *p, *map(float_word, self.data),
+                 *(float_word(lane) for row in self.constants for lane in row))
+        header = (self.name, len(v), len(p), int(self.code.pixel), len(self.constants))
+        return " ".join((*map(str, header), *(f"{word:08x}" for word in words)))
+
+
+def vertex_program(profile, *, data=False):
+    code = Code(profile)
+    code.dcl(V, 0, POS)
+    if data:
+        code.dcl(V, 1, TEX)
+    if code.major == 3:
+        code.dcl(O, 0, POS)
+        code.dcl(O, 1, TEX)
+    return code
+
+
+def position(code):
+    code.emit(Op.MOV, dst(O if code.major == 3 else Reg.RASTOUT), src(V))
+
+
+def output(code, value=src(R)):
+    if code.pixel:
+        file, index = (R, 0) if code.major == 1 else (Reg.COLOR, 0)
+    else:
+        file, index = O, int(code.major == 3)
+    code.emit(Op.MOV, dst(file, index), value)
+
+
+def vs_pass(pixel_major):
+    code = vertex_program("vs30" if pixel_major == 3 else "vs11", data=True)
+    if pixel_major == 3:
+        code.dcl(O, 2, TEX, 1)
+    position(code)
+    output(code, src(V, 1))
+    if pixel_major == 3:
+        code.emit(Op.MOV, dst(O, 2), src(V, 1, "wzyx"))
+    return code
+
+
+def ps_pass(vertex_major):
+    code = Code("ps30" if vertex_major == 3 else "ps20")
+    file = V if vertex_major == 3 else A
+    code.dcl(file, 0, TEX if vertex_major == 3 else 0)
+    output(code, src(file))
+    return code
+
+
+def arithmetic(profile, rng, number):
+    pixel, major = profile.startswith("ps"), int(profile[-2])
+    code = Code(profile) if pixel else vertex_program(profile)
+    rows = tuple(tuple(rng.randrange(-8, 9) / 16 for _ in range(4)) for _ in range(4))
+    if not pixel:
+        position(code)
+    for i in range(2 if pixel and major == 1 and profile != "ps14" else 4):
+        code.emit(Op.MOV, dst(R, i), src(C, i))
+    if pixel and major == 1:
+        ops = (Op.ADD, Op.SUB, Op.MUL, Op.MAD, Op.LRP, Op.MOV)
+        if profile == "ps14":
+            ops += (Op.CMP, Op.DP3, Op.DP4)
+        for _ in range(3):
+            op = rng.choice(ops)
+            arity = 1 if op == Op.MOV else 3 if op in (Op.MAD, Op.LRP, Op.CMP) else 2
+            few = profile != "ps14"
+            mask = 7 if op in (Op.DP3, Op.DP4) else rng.choice((7, 8, 15))
+            modifiers = (0, 1) if op == Op.MOV else (0, 1, 2, 3, 4, 5, 6)
+            operands = tuple(src(R, rng.randrange(2 if few else 4), rng.choice(("xyzw", "w")),
+                                 rng.choice(modifiers)) for _ in range(arity))
+            code.emit(op, dst(R, rng.randrange(2 if few else 4), mask,
+                              rng.choice((0, 0, SAT)), rng.choice((0, 0, 1, -1))), *operands)
+    else:
+        ops = {Op.MOV: 1, Op.ADD: 2, Op.SUB: 2, Op.MUL: 2, Op.MAD: 3,
+               Op.DP3: 2, Op.DP4: 2, Op.MIN: 2, Op.MAX: 2, Op.FRC: 1}
+        if major >= 2:
+            ops[Op.ABS] = 1
+        if pixel or major >= 2:
+            ops[Op.LRP] = 3
+        if pixel or major == 3:
+            ops[Op.CMP] = 3
+        if not pixel:
+            ops.update({Op.SLT: 2, Op.SGE: 2})
+        for _ in range(rng.randint(3, 8)):
+            op = rng.choice(tuple(ops))
+            mod = rng.choice((0, 0, SAT, PP, SAT | PP)) if pixel else (
+                rng.choice((0, SAT)) if major == 3 else 0)
+            swizzles = ("xyzw", "x", "y", "z", "w") if pixel and major == 2 else (
+                "xyzw", "x", "y", "z", "w", "wzyx", "zzxy")
+            mask = rng.randrange(1, 16)
+            if op == Op.FRC and major == 1:
+                mask = rng.choice((2, 3))
+            args = tuple(src(R, rng.randrange(4), rng.choice(swizzles), rng.choice((0, 1)))
+                         for _ in range(ops[op]))
+            code.emit(op, dst(R, rng.randrange(4), mask, mod), *args)
+    value = src(R, rng.randrange(2 if pixel and major == 1 and profile != "ps14" else 4))
+    output(code, value)
+    return Case(f"{profile}-alu-{number:04d}", code, rows)
+
+
+def targeted():
+    for profile in PROFILES:
+        pixel, major = profile.startswith("ps"), int(profile[-2])
+        code = Code(profile) if pixel else vertex_program(profile)
+        if not pixel:
+            position(code)
+        output(code, src(C))
+        yield Case(f"{profile}-copy", code)
+
+        if major >= 2:
+            for op, values in (
+                (Op.NRM, ((-.5, .25, -.125, -.75), (0., 0., 0., 0.), (0., 0., 0., .5))),
+                (Op.RCP, ((-.5,)*4, ZERO, (-0.,)*4)),
+                (Op.RSQ, ((-.25,)*4, ZERO, (-0.,)*4)),
+                (Op.POW, ((-.5,)*4, ZERO, (-0.,)*4)),
+            ):
+                for n, value in enumerate(values):
+                    code = Code(profile) if pixel else vertex_program(profile)
+                    if not pixel:
+                        position(code)
+                    code.emit(Op.MOV, dst(R, 1), src(C))
+                    args = (src(R, 1),) if op == Op.NRM else (src(R, 1, "x"),)
+                    if op == Op.POW:
+                        args += (src(C, 1, "x"),)
+                    code.emit(op, dst(R), *args)
+                    output(code)
+                    ambiguous = "fp-zero" if n else ""
+                    yield Case(f"{profile}-{op.name.lower()}-{n}", code,
+                               (value, (-2.,)*4 if n != 1 else ZERO), observation=ambiguous)
+            if major == 3:
+                code = Code(profile) if pixel else vertex_program(profile)
+                if not pixel:
+                    position(code)
+                code.emit(Op.MOV, dst(R, 1), src(C))
+                code.emit(Op.MOV, dst(R, 2), src(C, 1))
+                code.emit(Op.ADD, dst(R), src(R, 1, "wzyx", 11), src(R, 2, "xzyw", 12))
+                output(code)
+                yield Case(f"{profile}-abs-negate-swizzle", code)
+
+    for profile in ("ps11", "ps12", "ps13"):
+        code = Code(profile)
+        code.emit(Op.MOV, dst(R, 1), src(C))
+        code.emit(Op.MUL, dst(R, 0, 7), src(R, 1, modifier=2), src(C, 1))
+        code.emit(Op.MOV, dst(R, 0, 8), src(R, 1, "w", 6), coissue=True)
+        yield Case(f"{profile}-coissue", code)
+
+    for profile in ("ps20", "ps30"):
+        code = Code(profile)
+        code.emit(Op.MOV, dst(R, 0, modifier=PP), src(C))
+        output(code)
+        yield Case(f"{profile}-pp-round", code, ((.33333, .123456, .98765, -.012345),),
+                   observation="pp-precision")
+
+    for profile in ("vs11", "vs20", "vs30"):
+        major = int(profile[-2])
+        for suffix, address in (("ordinary", (-1.6, .4, 1.6, 2.4)), ("tie", (-1.5, -.5, .5, 1.5)),
+                                ("low", (-9., -9., -9., -9.)), ("high", (249., 249., 249., 249.))):
+            code = vertex_program(profile)
+            position(code)
+            bank = [tuple([i / 256] * 4) for i in range(256)]
+            bank[0] = address
+            legacy = major == 1
+            relative = Reg.A
+            if legacy:
+                code.emit(Op.MOV, dst(A, mask=1), src(C, swizzle="x"))
+            else:
+                code.emit(Op.MOVA, dst(A), src(C))
+            for i, lane in enumerate("xyzw"):
+                offset = () if legacy else src(relative, swizzle=lane)
+                base = 8 + i if legacy else 8
+                code.emit(Op.MOV, dst(R, mask=1 << i), src(C, base, offset=offset))
+            output(code)
+            # vs_1_1 の通常値は既存の Windows 試験と同じ floor 条件で分類する。
+            yield Case(f"{profile}-address-{suffix}", code, tuple(bank),
+                       observation=("address-rule" if legacy or suffix == "tie" else
+                                    "address-oob" if suffix in ("low", "high") else ""),
+                       address="floor" if legacy else "nearest")
+
+    for profile in ("vs20", "vs30", "ps30"):
+        pixel = profile.startswith("ps")
+        code = Code(profile) if pixel else vertex_program(profile)
+        code.defi(0, 3, 1, 2)
+        code.defb(0, True)
+        code.defb(1, False)
+        if not pixel:
+            position(code)
+        code.emit(Op.MOV, dst(R), src(C, 6))
+        code.emit(Op.LOOP, None, src(AL), src(I))
+        code.emit(Op.ADD, dst(R), src(R), src(C, 0, offset=src(AL, swizzle="x"))
+                  if not pixel else src(C, 1))
+        code.emit(Op.ENDLOOP)
+        code.emit(Op.CALLNZ, None, src(Reg.LABEL), src(B, 1))
+        code.emit(Op.CALLNZ, None, src(Reg.LABEL), src(B))
+        code.emit(Op.CALL, None, src(Reg.LABEL, 1))
+        output(code)
+        code.emit(Op.RET)
+        code.emit(Op.LABEL, None, src(Reg.LABEL))
+        code.emit(Op.ADD, dst(R), src(R), src(C, 2))
+        code.emit(Op.RET)
+        code.emit(Op.LABEL, None, src(Reg.LABEL, 1))
+        code.emit(Op.MUL, dst(R), src(R), src(C, 4))
+        code.emit(Op.RET)
+        yield Case(f"{profile}-loop-call", code, (*BASIS, (.5,)*4, BASIS[0], ZERO))
+
+    for profile in ("vs30", "ps30"):
+        pixel = profile.startswith("ps")
+        code = Code(profile) if pixel else vertex_program(profile)
+        code.defi(0, 4, 1, 2)
+        code.defi(1, 2)
+        if not pixel:
+            position(code)
+        code.emit(Op.MOV, dst(R), src(C, 0))
+        code.emit(Op.LOOP, None, src(AL), src(I))
+        code.emit(Op.REP, None, src(I, 1))
+        code.emit(Op.ADD, dst(R), src(R), src(C, offset=src(AL, swizzle="x"))
+                  if not pixel else src(C, 1))
+        code.emit(Op.BREAKC, None, src(R, swizzle="y"), src(C, 1, "y"), control=1)
+        code.emit(Op.MUL, dst(R, mask=4), src(R), src(C, 2))
+        code.emit(Op.ENDREP)
+        code.emit(Op.ENDLOOP)
+        output(code)
+        yield Case(f"{profile}-loop-rep-break", code, (*BASIS, *BASIS))
+
+        code = Code(profile) if pixel else vertex_program(profile)
+        if not pixel:
+            position(code)
+        code.emit(Op.MOV, dst(R), src(C))
+        code.emit(Op.SETP, dst(P), src(C, 1), src(C, 2), control=1)
+        code.emit(Op.MOV, dst(R, mask=7, modifier=SAT), src(C, 2), pred=src(P, swizzle="xyzw"))
+        code.emit(Op.MAD, dst(R, mask=10), src(R), src(C, 1), src(C, 3),
+                  pred=src(P, swizzle="w", modifier=13))
+        output(code)
+        yield Case(f"{profile}-predicate", code)
+
+    for count, start, step in ((2, 0, 1), (2, 1, -1), (0, 0, 1)):
+        code = Code("ps30")
+        code.dcl(V, 0, TEX)
+        code.dcl(V, 1, TEX, 1)
+        code.defi(0, count, start, step)
+        code.emit(Op.MOV, dst(R), src(C))
+        code.emit(Op.LOOP, None, src(AL), src(I))
+        code.emit(Op.MAD, dst(R), src(R), src(C, 1), src(V, offset=src(AL, swizzle="x")))
+        code.emit(Op.ENDLOOP)
+        output(code)
+        yield Case(f"ps30-input-{count}-{start}-{step}", code)
+
+
+def choose_cases(args):
+    rng = random.Random(args.seed)
+    cases = list(targeted())
+    if not args.windows:
+        for profile in PROFILES:
+            cases.extend(arithmetic(profile, rng, i) for i in range(args.count))
+    else:
+        cases = [c for c in cases if c.observation or c.name.endswith("-copy")]
+    if args.match:
+        cases = [c for c in cases if any(term in c.name for term in args.match)]
+    if not cases:
+        raise ValueError("試験の対象がない")
+    return cases
+
+
+def close(a, b):
+    if a == b or (math.isnan(a) and math.isnan(b)):
+        return True
+    if not math.isfinite(a) or not math.isfinite(b):
+        return False
+    return math.isclose(a, b, abs_tol=0.000003, rel_tol=0.000003)
+
+
+def agree(case, actual):
+    strict = case.expected()
+    half = case.expected(partial="half")
+    for expected in (strict, half):
+        if all(not (case.check_mask & (1 << i)) or close(a, b)
+               for i, (a, b) in enumerate(zip(actual, expected, strict=True))):
+            return True
+    return False
+
+
+def compare_output(output, cases):
+    results = {}
+    for line in output.splitlines():
+        name, status, *words = line.split()
+        if name in results:
+            raise ValueError(f"結果が重複した {name}")
+        results[name] = tuple(word_float(int(w, 16)) for w in words) if status == "ok" else (status, *words)
+    if results.keys() != {case.name for case in cases}:
+        raise ValueError("試験の一覧と結果の一覧が一致しない")
+    count = Counter()
+    for case in cases:
+        actual = results[case.name]
+        if len(actual) != 4:
+            print(f"api {case.name} {' '.join(actual)}")
+            result = "api"
+        elif case.observation:
+            print(f"observe {case.name} {case.observation} ref={case.expected()} draw={actual}")
+            result = "observe"
+        elif agree(case, actual):
+            result = "match"
+        else:
+            print(f"diff {case.name} ref={case.expected()} draw={actual}")
+            result = "diff"
+        count[case.code.profile, result] += 1
+    for profile in PROFILES:
+        row = " ".join(f"{kind}={count[profile, kind]}" for kind in ("match", "diff", "observe", "api"))
+        if any(count[profile, k] for k in ("match", "diff", "observe", "api")):
+            print(f"{profile} {row}")
+    return any(n for (_, outcome), n in count.items() if outcome in ("diff", "api"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seed", type=int, default=20261223)
+    parser.add_argument("--count", type=int, default=30, help="プロファイルごとの乱数の本数")
+    parser.add_argument("--match", action="append", help="名前の部分文字列で選ぶ")
+    parser.add_argument("--windows", action="store_true", help="Windows で観測する小試験を選ぶ")
+    parser.add_argument("--cases", type=Path, required=True)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--read", type=Path, help="記録済みの描画結果を読む")
+    modes.add_argument("--probe", type=Path, help="描画器を起動する")
+    parser.add_argument("--backend", help="Nine のライブラリー、または native / warp")
+    args = parser.parse_args()
+
+    cases = choose_cases(args)
+    args.cases.write_text("".join(case.record() + "\n" for case in cases), encoding="ascii")
+    if args.probe:
+        if not args.backend:
+            parser.error("--probe には --backend が必要")
+        result = subprocess.run([str(args.probe.resolve()), args.backend, str(args.cases)],
+                                capture_output=True, text=True, timeout=240)
+        print(result.stderr, file=sys.stderr, end="")
+        if result.returncode:
+            print(result.stdout, end="")
+            return 2
+        return int(compare_output(result.stdout, cases))
+    if args.read:
+        return int(compare_output(args.read.read_text(encoding="ascii"), cases))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

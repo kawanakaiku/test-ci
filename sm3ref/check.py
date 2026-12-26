@@ -135,7 +135,8 @@ def vs_pass(pixel_major, *, texcoord_mask=15):
     if pixel_major == 3:
         code.dcl(O, 2, TEX, 1)
     position(code)
-    output(code, src(V, 1), mask=texcoord_mask)
+    if texcoord_mask:
+        output(code, src(V, 1), mask=texcoord_mask)
     if pixel_major == 3:
         code.emit(Op.MOV, dst(O, 2), src(V, 1, "wzyx"))
     return code
@@ -163,7 +164,7 @@ def arithmetic(profile, rng, number):
             ops += (Op.MAD,)
         if profile == "ps14":
             ops += (Op.CMP, Op.DP3, Op.DP4, Op.LRP)
-        for _ in range(3):
+        for _ in range(2 if profile == "ps11" else 3):
             op = rng.choice(ops)
             arity = 1 if op == Op.MOV else 3 if op in (Op.MAD, Op.LRP, Op.CMP) else 2
             few = profile != "ps14"
@@ -342,12 +343,17 @@ def targeted():
         code.emit(Op.TEXCOORD, dst(A))
         encode_ps1(code, src(A))
         for suffix, w, mask in (("w-negative", -.25, 15), ("w-large", 1.25, 15),
-                                ("no-w", .75, 7)):
+                                ("no-w", .75, 7), ("absent", .75, 0)):
             yield Case(f"{profile}-texcoord-{suffix}", code, (*BASIS, (.25,)*4, (.5,)*4),
                        data=(-.25, .5, 1.25, w), texcoord_mask=mask,
-                       windows=True, observation="varying-default" if mask != 15 else "")
+                       windows=True, observation="" if mask else "varying-default")
 
     for profile in ("ps11", "ps12", "ps13", "ps14"):
+        code = Code(profile)
+        code.emit(Op.ADD, dst(R), src(C), src(C))
+        yield Case(f"{profile}-rt-color-range", code, ((-.5, -.125, .25, .75),),
+                   observation="ps1-final-color")
+
         for local in (False, True):
             code = Code(profile)
             data = (2., -2., 1.125, -.125)
@@ -498,6 +504,65 @@ def targeted():
         yield Case(f"vs30-{form}-nested-loop-{outer_count}-{inner_count}", code,
                    tuple((i/16,)*4 for i in range(16)), windows=True,
                    observation="call-loop-address" if form != "inline" else "")
+
+    for form in ("break", "inner", "grandchild", "inherit"):
+        code = vertex_program("vs30")
+        code.defi(0, 2, 2, 1)
+        code.defi(1, 2, 4, 1)
+        code.defi(2, 1, 7, 1)
+        position(code)
+        code.emit(Op.MOV, dst(R), src(C))
+        code.emit(Op.LOOP, None, src(AL), src(I))
+        code.emit(Op.ADD, dst(R, mask=1), src(R), src(C, offset=src(AL)))
+        code.emit(Op.CALL, None, src(Reg.LABEL))
+        code.emit(Op.ADD, dst(R, mask=4), src(R), src(C, offset=src(AL)))
+        code.emit(Op.MOV, dst(R, mask=8), src(C, offset=src(AL)))
+        code.emit(Op.ENDLOOP)
+        output(code)
+        code.emit(Op.RET)
+        code.emit(Op.LABEL, None, src(Reg.LABEL))
+        if form == "inherit":
+            code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
+        else:
+            code.emit(Op.LOOP, None, src(AL), src(I, 1))
+            if form == "inner":
+                code.emit(Op.LOOP, None, src(AL), src(I, 2))
+                code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
+                code.emit(Op.ENDLOOP)
+            if form == "grandchild":
+                code.emit(Op.CALL, None, src(Reg.LABEL, 1))
+            code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
+            if form == "break":
+                code.emit(Op.BREAK)
+            code.emit(Op.ENDLOOP)
+        code.emit(Op.RET)
+        if form == "grandchild":
+            code.emit(Op.LABEL, None, src(Reg.LABEL, 1))
+            code.emit(Op.LOOP, None, src(AL), src(I, 2))
+            code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
+            code.emit(Op.ENDLOOP)
+            code.emit(Op.RET)
+        yield Case(f"vs30-call-nested-loop-{form}", code, tuple((i/16,)*4 for i in range(16)),
+                   observation="call-loop-address")
+
+    code = Code("ps30")
+    code.dcl(V, 0, TEX)
+    code.dcl(V, 1, TEX, 1)
+    code.defi(0, 1, 0, 1)
+    code.defi(1, 1, 1, 1)
+    code.emit(Op.LOOP, None, src(AL), src(I))
+    code.emit(Op.MOV, dst(R, mask=1), src(V, offset=src(AL)))
+    code.emit(Op.CALL, None, src(Reg.LABEL))
+    code.emit(Op.MOV, dst(R, mask=12), src(V, offset=src(AL)))
+    code.emit(Op.ENDLOOP)
+    output(code)
+    code.emit(Op.RET)
+    code.emit(Op.LABEL, None, src(Reg.LABEL))
+    code.emit(Op.LOOP, None, src(AL), src(I, 1))
+    code.emit(Op.MOV, dst(R, mask=2), src(V, offset=src(AL)))
+    code.emit(Op.ENDLOOP)
+    code.emit(Op.RET)
+    yield Case("ps30-call-nested-loop", code, observation="call-loop-address")
 
     for predicated in (False, True):
         code = vertex_program("vs30", data=True)

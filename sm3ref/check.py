@@ -490,12 +490,14 @@ def targeted():
 
     nested = (("inline", 1, 1), ("call", 1, 1), ("call", 2, 2), ("call", 2, 0),
               ("callnz-true", 2, 2), ("callnz-false", 2, 2))
-    for profile in ("vs20", "vs21", "vs30"):
-        shapes = nested if profile == "vs30" else (("call", 2, 2),)
+    # VS 2.0 の LOOP は一段まで。CALL 内では呼び出し元の aL を読む。
+    for profile, shapes in (("vs20", (("inherit", 2, 0),)), ("vs21", (("call", 2, 2),)),
+                            ("vs30", nested)):
         for form, outer_count, inner_count in shapes:
             code = vertex_program(profile)
             code.defi(0, outer_count, 2, 1)
-            code.defi(1, inner_count, 4, 1)
+            if form != "inherit":
+                code.defi(1, inner_count, 4, 1)
             if form.startswith("callnz-"):
                 code.defb(0, form == "callnz-true")
             position(code)
@@ -506,7 +508,7 @@ def targeted():
                 code.emit(Op.LOOP, None, src(AL), src(I, 1))
                 code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
                 code.emit(Op.ENDLOOP)
-            elif form == "call":
+            elif form in ("call", "inherit"):
                 code.emit(Op.CALL, None, src(Reg.LABEL))
             else:
                 code.emit(Op.CALLNZ, None, src(Reg.LABEL), src(B))
@@ -517,11 +519,14 @@ def targeted():
             if form != "inline":
                 code.emit(Op.RET)
                 code.emit(Op.LABEL, None, src(Reg.LABEL))
-                code.emit(Op.LOOP, None, src(AL), src(I, 1))
+                if form != "inherit":
+                    code.emit(Op.LOOP, None, src(AL), src(I, 1))
                 code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
-                code.emit(Op.ENDLOOP)
+                if form != "inherit":
+                    code.emit(Op.ENDLOOP)
                 code.emit(Op.RET)
-            name = f"{form}-nested-loop-{outer_count}-{inner_count}"
+            name = ("call-loop-address" if form == "inherit" else
+                    f"{form}-nested-loop-{outer_count}-{inner_count}")
             bank = tuple((i/16,)*4 for i in range(16))
             yield Case(f"{profile}-{name}", code, bank, windows=True)
 

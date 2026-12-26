@@ -27,7 +27,7 @@ struct vertex {
 
 struct sample {
     char id[96];
-    unsigned vs_size, ps_size, constants_size, pixel;
+    unsigned vs_size, ps_size, constants_size, pixel, fog;
     DWORD vs[MAX_WORDS], ps[MAX_WORDS];
     float constants[MAX_CONST][4];
     float data[4];
@@ -122,6 +122,7 @@ static HRESULT prepare(const char *backend, struct draw *draw)
     SETUP(IDirect3DDevice9_SetRenderTarget(d, 0, draw->target));
     SETUP(IDirect3DDevice9_SetRenderState(d, D3DRS_ZENABLE, FALSE));
     SETUP(IDirect3DDevice9_SetRenderState(d, D3DRS_CULLMODE, D3DCULL_NONE));
+    SETUP(IDirect3DDevice9_SetRenderState(d, D3DRS_FOGCOLOR, 0x00ffffff));
     SETUP(IDirect3DDevice9_CreateVertexDeclaration(d, layout, &draw->declaration));
     SETUP(IDirect3DDevice9_SetVertexDeclaration(d, draw->declaration));
 #undef SETUP
@@ -130,12 +131,12 @@ static HRESULT prepare(const char *backend, struct draw *draw)
 
 static int read_sample(FILE *in, struct sample *s)
 {
-    int fields = fscanf(in, "%95s%u%u%u%u", s->id, &s->vs_size, &s->ps_size,
-                        &s->pixel, &s->constants_size);
+    int fields = fscanf(in, "%95s%u%u%u%u%u", s->id, &s->vs_size, &s->ps_size,
+                        &s->pixel, &s->constants_size, &s->fog);
     if (fields == EOF)
         return 0;
-    if (fields != 5 || !s->vs_size || s->vs_size > MAX_WORDS ||
-        !s->ps_size || s->ps_size > MAX_WORDS || s->constants_size > MAX_CONST || s->pixel > 1)
+    if (fields != 6 || !s->vs_size || s->vs_size > MAX_WORDS ||
+        !s->ps_size || s->ps_size > MAX_WORDS || s->constants_size > MAX_CONST || s->pixel > 1 || s->fog > 1)
         return -1;
     for (unsigned i = 0; i < s->vs_size + s->ps_size; ++i) {
         uint32_t word;
@@ -186,6 +187,7 @@ static void render(struct draw *draw, const struct sample *s)
         else
             DRAW("const-vs", IDirect3DDevice9_SetVertexShaderConstantF(d, 0, s->constants[0], s->constants_size));
     }
+    DRAW("fog", IDirect3DDevice9_SetRenderState(d, D3DRS_FOGENABLE, s->fog));
     DRAW("clear", IDirect3DDevice9_Clear(d, 0, NULL, D3DCLEAR_TARGET, 0x192b5b81, 1.f, 0));
     DRAW("begin", IDirect3DDevice9_BeginScene(d));
     hr = IDirect3DDevice9_DrawPrimitiveUP(d, D3DPT_TRIANGLELIST, 1, triangle, sizeof(*triangle));

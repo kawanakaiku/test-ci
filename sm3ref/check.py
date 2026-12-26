@@ -83,6 +83,7 @@ class Case:
     texcoord_mask: int = 15
     coissue_order: str = "snapshot"
     windows: bool = False
+    fog: bool = False
 
     def expected(self, partial="full"):
         shader = decode(self.code.tokens())
@@ -98,12 +99,12 @@ class Case:
         return values[output]
 
     def record(self):
-        vs, ps = ((vs_pass(self.code.major, texcoord_mask=self.texcoord_mask), self.code) if self.code.pixel else
+        vs, ps = ((vs_pass(self.code.major, texcoord_mask=self.texcoord_mask, fog=self.fog), self.code) if self.code.pixel else
                   (self.code, ps_pass(self.code.major)))
         v, p = vs.tokens(), ps.tokens()
         words = (*v, *p, *map(float_word, self.data),
                  *(float_word(lane) for row in self.constants for lane in row))
-        header = (self.name, len(v), len(p), int(self.code.pixel), len(self.constants))
+        header = (self.name, len(v), len(p), int(self.code.pixel), len(self.constants), int(self.fog))
         return " ".join((*map(str, header), *(f"{word:08x}" for word in words)))
 
 
@@ -130,11 +131,13 @@ def output(code, value=src(R), *, mask=15):
     code.emit(Op.MOV, dst(file, index, mask), value)
 
 
-def vs_pass(pixel_major, *, texcoord_mask=15):
+def vs_pass(pixel_major, *, texcoord_mask=15, fog=False):
     code = vertex_program("vs30" if pixel_major == 3 else "vs11", data=True)
     if pixel_major == 3:
         code.dcl(O, 2, TEX, 1)
     position(code)
+    if fog:
+        code.emit(Op.MOV, dst(Reg.RASTOUT, 1, mask=1), src(V, swizzle="z"))
     if texcoord_mask:
         output(code, src(V, 1), mask=texcoord_mask)
     if pixel_major == 3:
@@ -170,6 +173,8 @@ def arithmetic(profile, rng, number):
             few = profile != "ps14"
             mask = 7 if op in (Op.DP3, Op.DP4) else rng.choice((7, 8, 15))
             modifiers = (0, 1, 2, 3, 4, 5)
+            if profile == "ps11" and mask == 8:
+                modifiers = (0, 1)
             if mask == 15:
                 modifiers += (6,)
             if not few:
@@ -351,8 +356,10 @@ def targeted():
     for profile in ("ps11", "ps12", "ps13", "ps14"):
         code = Code(profile)
         code.emit(Op.ADD, dst(R), src(C), src(C))
-        yield Case(f"{profile}-rt-color-range", code, ((-.5, -.125, .25, .75),),
-                   observation="ps1-final-color")
+        for fog in (False, True):
+            suffix = "-fog" if fog else ""
+            yield Case(f"{profile}-rt-color-range{suffix}", code, ((-.5, -.125, .25, .75),),
+                       observation="ps1-final-color", fog=fog)
 
         for local in (False, True):
             code = Code(profile)

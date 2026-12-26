@@ -204,11 +204,11 @@ static void render(struct draw *draw, const struct sample *s)
         hr = E_FAIL;
         goto done;
     }
-    printf("%s ok %08" PRIx32 " %08" PRIx32 " %08" PRIx32 " %08" PRIx32 "\n",
+    printf("result %s ok %08" PRIx32 " %08" PRIx32 " %08" PRIx32 " %08" PRIx32 "\n",
            s->id, pixel[0], pixel[1], pixel[2], pixel[3]);
 done:
     if (FAILED(hr))
-        printf("%s %s %08" PRIx32 "\n", s->id, step, (uint32_t)hr);
+        printf("result %s %s %08" PRIx32 "\n", s->id, step, (uint32_t)hr);
     if (ps) IDirect3DPixelShader9_Release(ps);
     if (vs) IDirect3DVertexShader9_Release(vs);
     fflush(stdout);

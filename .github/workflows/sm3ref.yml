@@ -24,9 +24,9 @@ jobs:
       - name: D3D9 と WARP で浮動小数点の画素を読む
         shell: pwsh
         run: |
-          python sm3ref/check.py --windows --cases cases.txt
+          python sm3ref/check.py --windows --count 3 --cases cases.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & .\probe.exe warp cases.txt | Tee-Object warp.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python sm3ref/check.py --windows --cases cases.txt --read warp.txt
+          python sm3ref/check.py --windows --count 3 --cases cases.txt --read warp.txt
           exit $LASTEXITCODE

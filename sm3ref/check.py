@@ -137,7 +137,7 @@ def vs_pass(pixel_major, *, texcoord_mask=15, fog=False):
         code.dcl(O, 2, TEX, 1)
     position(code)
     if fog:
-        code.emit(Op.MOV, dst(Reg.RASTOUT, 1, mask=1), src(V, swizzle="z"))
+        code.emit(Op.MOV, dst(Reg.RASTOUT, 1), src(V, swizzle="z"))
     if texcoord_mask:
         output(code, src(V, 1), mask=texcoord_mask)
     if pixel_major == 3:
@@ -161,20 +161,22 @@ def arithmetic(profile, rng, number):
         position(code)
     for i in range(2 if pixel and major == 1 and profile != "ps14" else 4):
         code.emit(Op.MOV, dst(R, i), src(C, i))
-    if pixel and major == 1:
-        ops = (Op.ADD, Op.MUL, Op.MOV)
-        if profile != "ps11":
-            ops += (Op.MAD,)
+    if profile == "ps11":
+        # RGB とアルファの組を固定し、レジスター・修飾子・定数を変える。
+        dest = rng.randrange(2)
+        rgb = src(R, 1 - dest, rng.choice(("xyzw", "w")), rng.choice((0, 1, 2)))
+        code.emit(rng.choice((Op.ADD, Op.MUL)), dst(R, dest, mask=7), rgb, src(R, dest))
+        code.emit(Op.MOV, dst(R, dest, mask=8), src(R, 1 - dest, "w"), coissue=True)
+    elif pixel and major == 1:
+        ops = (Op.ADD, Op.MUL, Op.MOV, Op.MAD)
         if profile == "ps14":
             ops += (Op.CMP, Op.DP3, Op.DP4, Op.LRP)
-        for _ in range(2 if profile == "ps11" else 3):
+        for _ in range(3):
             op = rng.choice(ops)
             arity = 1 if op == Op.MOV else 3 if op in (Op.MAD, Op.LRP, Op.CMP) else 2
             few = profile != "ps14"
             mask = 7 if op in (Op.DP3, Op.DP4) else rng.choice((7, 8, 15))
             modifiers = (0, 1, 2, 3, 4, 5)
-            if profile == "ps11" and mask == 8:
-                modifiers = (0, 1)
             if mask == 15:
                 modifiers += (6,)
             if not few:

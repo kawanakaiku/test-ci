@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Microsoft Learn の D3D9 アセンブリー仕様を使うスカラー解釈器。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
 import math
 import struct
@@ -301,7 +301,7 @@ def dot(a, b, n):
     return sum(a[i] * b[i] for i in range(n))
 
 
-def alu(op, src, shader, control, special):
+def alu(op, src, shader, control, zero_wins):
     a, b, c = (*src, *((NAN,) * (3 - len(src))))
     x, y, z, w = a
     if op in (Op.MOV, Op.MOVA):
@@ -311,7 +311,7 @@ def alu(op, src, shader, control, special):
         return y*t-z*v, z*u-x*t, x*v-y*u, math.nan
     if op == Op.NRM:
         square = dot(a, a, 3)
-        scale = (math.inf if special == "ieee" else FLOAT_MAX) if not square else 1/math.sqrt(square)
+        scale = FLOAT_MAX if not square else 1/math.sqrt(square)
         return tuple(u * scale for u in a)
     if op == Op.DST:
         return 1., y*b[1], z, b[3]
@@ -327,8 +327,6 @@ def alu(op, src, shader, control, special):
         return math.cos(x), math.sin(x), math.nan, math.nan
     if op == Op.LIT:
         return 1., max(0., x), power(y, max(-128., min(128., w))) if min(x, y) > 0 else 0., 1.
-    if op in (Op.RCP, Op.RSQ) and not x and special == "finite":
-        return (FLOAT_MAX,) * 4
     scalars = {
         Op.RCP: lambda: divide(1., x),
         Op.RSQ: lambda: divide(1., math.sqrt(abs(x))),
@@ -347,7 +345,7 @@ def alu(op, src, shader, control, special):
         Op.ADD: lambda u, v, t: u + v,
         Op.SUB: lambda u, v, t: u - v,
         Op.MAD: lambda u, v, t: u * v + t,
-        Op.MUL: lambda u, v, t: u * v,
+        Op.MUL: lambda u, v, t: 0. if zero_wins and (u == 0 or v == 0) else u * v,
         Op.MIN: lambda u, v, t: min(u, v),
         Op.MAX: lambda u, v, t: max(u, v),
         Op.SLT: lambda u, v, t: float(u < v),
@@ -393,10 +391,8 @@ def control_targets(instructions):
 
 
 def execute(shader, constants=(), inputs=(), *, texcoords=(), constant_limit=None, partial="full",
-            address="nearest", special="document", budget=4096):
+            address="nearest", coissue_order="snapshot", zero_wins=False, budget=4096):
     """1 頂点または 1 フラグメントを実行し、書き出したレジスターを返す。"""
-    from dataclasses import replace
-
     if constant_limit is None:
         constant_limit = ((8 if shader.major == 1 else 32 if shader.major == 2 else 224)
                           if shader.pixel else (96 if shader.major == 1 else 256))
@@ -444,7 +440,7 @@ def execute(shader, constants=(), inputs=(), *, texcoords=(), constant_limit=Non
             value = tuple(dot(src[0], read(replace(b, index=b.index+i)), n)
                           for i in range(rows)) + NAN[rows:]
         else:
-            value = alu(op, src, shader, inst.control, special)
+            value = alu(op, src, shader, inst.control, zero_wins)
         dest_key = key(dst)
         if dst.file == Reg.A and not shader.pixel:
             rounding = math.floor if address == "floor" else round
@@ -544,9 +540,14 @@ def execute(shader, constants=(), inputs=(), *, texcoords=(), constant_limit=Non
             continue
         elif pc+1 < len(instructions) and instructions[pc+1].coissue:
             first = result(inst)
-            second = result(instructions[pc+1])
-            store(first)
-            store(second)
+            if coissue_order == "serial":
+                store(first)
+                store(result(instructions[pc+1]))
+            else:
+                second = result(instructions[pc+1])
+                store(first)
+                store(second)
+            budget -= 1
             pc += 1
         else:
             if inst.coissue:

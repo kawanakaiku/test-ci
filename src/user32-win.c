@@ -7475,15 +7475,13 @@ static void test_window_last_error(void)
     HMENU menu;
     BOOL ret;
 
-    /* Succeeding calls either clear the last error or leave it alone, even when the
-     * window has no menu. */
+    /* Destroying a window either clears the last error or leaves it alone, even when it
+     * has no menu. Creating one may set an error on native. */
 #define CHECK_NO_ERROR() \
     ok( !GetLastError() || GetLastError() == 0xdeadbeef, "got error %lu\n", GetLastError() )
 
-    SetLastError( 0xdeadbeef );
     hwnd = CreateWindowA( "static", NULL, WS_POPUP, 0, 0, 10, 10, 0, 0, 0, NULL );
     ok( !!hwnd, "failed to create the window\n" );
-    CHECK_NO_ERROR();
     SetLastError( 0xdeadbeef );
     ret = DestroyWindow( hwnd );
     ok( ret, "DestroyWindow failed\n" );

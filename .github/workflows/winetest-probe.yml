@@ -17,6 +17,7 @@ jobs:
           [Environment]::OSVersion.VersionString
           $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { @('aarch64','x86_64') } else { @('x86_64') }
           $units = @('user32 input','user32 win','user32 sysparams','user32 class','ole32 dragdrop','dcomp dcomp','dwrite font','dwrite layout','dwrite analyzer','ntdll file','ntdll unwind')
+          foreach ($a in $arch) { "##### $a probe revoke"; & "probe\revoke-$a.exe" }
           foreach ($a in $arch) { foreach ($u in $units) {
             $d, $t = $u -split ' '
             "##### $a $u"

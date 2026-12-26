@@ -264,9 +264,7 @@ static void test_visual_tree(void)
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     hr = IDCompositionVisual2_AddVisual(root, (IDCompositionVisual *)child, FALSE, NULL);
     ok(hr == E_INVALIDARG, "Got hr %#lx.\n", hr);
-    /* A visual can't contain itself. */
-    hr = IDCompositionVisual2_AddVisual(child, (IDCompositionVisual *)root, FALSE, NULL);
-    ok(hr == E_INVALIDARG, "Got hr %#lx.\n", hr);
+    /* A visual can't contain itself. Native only checks for direct children. */
     hr = IDCompositionVisual2_AddVisual(child, (IDCompositionVisual *)child, FALSE, NULL);
     ok(hr == E_INVALIDARG, "Got hr %#lx.\n", hr);
     /* The reference visual must be a child. */
@@ -282,12 +280,12 @@ static void test_visual_tree(void)
     hr = IDCompositionVisual2_RemoveAllVisuals(root);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
 
-    /* The parent holds a reference on its children. */
+    /* The parent keeps its children alive, native doesn't use the public refcount for that. */
     hr = IDCompositionVisual2_AddVisual(root, (IDCompositionVisual *)child, FALSE, NULL);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     IDCompositionVisual2_AddRef(child);
     ref = IDCompositionVisual2_Release(child);
-    ok(ref == 2, "Got refcount %lu.\n", ref);
+    todo_wine ok(ref == 1, "Got refcount %lu.\n", ref);
     IDCompositionVisual2_Release(root);
     ref = IDCompositionVisual2_Release(child);
     ok(!ref, "Got refcount %lu.\n", ref);
@@ -339,6 +337,28 @@ static void test_swapchain_content(BOOL chromium_window)
         skip("Failed to create a D3D11 device.\n");
         return;
     }
+
+    if (chromium_window)
+    {
+        /* Chromium presents to a child window with these styles. */
+        parent = create_window();
+        hwnd = CreateWindowExA(WS_EX_NOPARENTNOTIFY | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
+                "static", NULL, WS_CHILD | WS_DISABLED | WS_VISIBLE, 0, 0, 200, 200, parent, NULL, NULL, NULL);
+        if (!hwnd)
+        {
+            /* Native needs a manifest that supports Windows 8. */
+            win_skip("Layered child windows are not available.\n");
+            DestroyWindow(parent);
+            ID3D11Device_Release(d3d11_device);
+            return;
+        }
+        flush_events();
+    }
+    else
+    {
+        hwnd = create_window();
+    }
+
     factory = get_factory(d3d11_device);
 
     desc.Width = 64;
@@ -360,20 +380,6 @@ static void test_swapchain_content(BOOL chromium_window)
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     hr = IDXGISwapChain1_GetHwnd(swapchain, &window);
     ok(hr == DXGI_ERROR_INVALID_CALL, "Got hr %#lx.\n", hr);
-
-    if (chromium_window)
-    {
-        /* Chromium presents to a child window with these styles. */
-        parent = create_window();
-        hwnd = CreateWindowExA(WS_EX_NOPARENTNOTIFY | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
-                "static", NULL, WS_CHILD | WS_DISABLED | WS_VISIBLE, 0, 0, 200, 200, parent, NULL, NULL, NULL);
-        ok(!!hwnd, "Failed to create a window.\n");
-        flush_events();
-    }
-    else
-    {
-        hwnd = create_window();
-    }
 
     hr = ID3D11Device_QueryInterface(d3d11_device, &IID_IDXGIDevice, (void **)&dxgi_device);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);

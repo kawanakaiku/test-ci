@@ -1,0 +1,28 @@
+name: winetest-probe
+on:
+  push:
+    branches: [winetest-probe]
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          [Environment]::OSVersion.VersionString
+          $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { @('aarch64','x86_64') } else { @('x86_64') }
+          $units = @('user32 input','user32 win','user32 sysparams','user32 class','ole32 dragdrop','dcomp dcomp','dwrite font','dwrite layout','dwrite analyzer','ntdll file','ntdll unwind')
+          foreach ($a in $arch) { foreach ($u in $units) {
+            $d, $t = $u -split ' '
+            "##### $a $u"
+            $p = Start-Process -FilePath "tests\${d}_test-$a.exe" -ArgumentList $t -NoNewWindow -PassThru -RedirectStandardOutput o.txt -RedirectStandardError e.txt
+            $null = $p.Handle
+            if (-not $p.WaitForExit(150000)) { $p.Kill(); "TIMEOUT" }
+            "exit=$($p.ExitCode)"
+            Get-Content o.txt,e.txt | Where-Object { $_ -match 'Test failed|Test succeeded inside|exception|tests executed|skipped' } | Select-Object -First 150
+          } }

@@ -10,7 +10,7 @@ import random
 import subprocess
 import sys
 
-from reference import Op, Reg, PP, SAT, decode, execute, float_word, word_float
+from reference import Op, Reg, PP, SAT, decode, execute, float_word, saturate, word_float
 
 R, V, C, A, O, I, B, AL, P = (
     Reg.R, Reg.V, Reg.C, Reg.A, Reg.O, Reg.I, Reg.B, Reg.AL, Reg.P
@@ -96,7 +96,13 @@ class Case:
                          coissue_order=self.coissue_order)
         output = ((R, 0) if shader.major == 1 else (Reg.COLOR, 0)) if shader.pixel else (
             O, int(shader.major == 3))
-        return values[output]
+        color = values[output]
+        if shader.pixel and shader.major == 1:
+            # 最終色を飽和させてから、試験の白いフォグを混ぜる。
+            color = tuple(saturate(x) for x in color)
+        if self.fog:
+            color = tuple(.5 * (1. + x) for x in color[:3]) + color[3:]
+        return color
 
     def record(self):
         vs, ps = ((vs_pass(self.code.major, texcoord_mask=self.texcoord_mask, fog=self.fog), self.code) if self.code.pixel else
@@ -156,7 +162,8 @@ def ps_pass(vertex_major):
 def arithmetic(profile, rng, number):
     pixel, major = profile.startswith("ps"), int(profile[-2])
     code = Code(profile) if pixel else vertex_program(profile)
-    rows = tuple(tuple(rng.randrange(-8, 9) / 16 for _ in range(4)) for _ in range(4))
+    limits = (0, 17) if pixel and major == 1 else (-8, 9)
+    rows = tuple(tuple(rng.randrange(*limits) / 16 for _ in range(4)) for _ in range(4))
     if not pixel:
         position(code)
     for i in range(2 if pixel and major == 1 and profile != "ps14" else 4):
@@ -171,12 +178,13 @@ def arithmetic(profile, rng, number):
         ops = (Op.ADD, Op.MUL, Op.MOV, Op.MAD)
         if profile == "ps14":
             ops += (Op.CMP, Op.DP3, Op.DP4, Op.LRP)
-        for _ in range(3):
+        for step in range(3):
             op = rng.choice(ops)
             arity = 1 if op == Op.MOV else 3 if op in (Op.MAD, Op.LRP, Op.CMP) else 2
             few = profile != "ps14"
             mask = 7 if op in (Op.DP3, Op.DP4) else rng.choice((7, 8, 15))
-            modifiers = (0, 1, 2, 3, 4, 5)
+            # bias と bx2 の定義域を初期値の [0, 1] に限る。
+            modifiers = (0, 1, 2, 3, 4, 5) if step == 0 else (0, 1)
             if mask == 15:
                 modifiers += (6,)
             if not few:
@@ -293,7 +301,8 @@ def targeted():
                     ambiguous = ("fp-zero" if n and (op in (Op.RCP, Op.RSQ) or
                                  (op == Op.POW and not pixel and n == 2)) else "")
                     yield Case(f"{profile}-{op.name.lower()}-{n}", code,
-                               (value, (-2.,)*4 if n != 1 else ZERO), observation=ambiguous)
+                               (value, (-2.,)*4 if n != 1 else ZERO),
+                               observation=ambiguous, windows=True)
             for sign, zero in (("pos", 0.), ("neg", -0.)):
                 for exponent in (-2., 0., 2.):
                     code = Code(profile) if pixel else vertex_program(profile)
@@ -361,7 +370,7 @@ def targeted():
         for fog in (False, True):
             suffix = "-fog" if fog else ""
             yield Case(f"{profile}-rt-color-range{suffix}", code, ((-.5, -.125, .25, .75),),
-                       observation="ps1-final-color", fog=fog)
+                       fog=fog, windows=True)
 
         for local in (False, True):
             code = Code(profile)
@@ -479,40 +488,42 @@ def targeted():
         output(code)
         yield Case(f"{profile}-matrix", code, (*BASIS, DATA), windows=True)
 
-    for form, outer_count, inner_count in (("inline", 1, 1), ("call", 1, 1),
-                                           ("call", 2, 2), ("call", 2, 0),
-                                           ("callnz-true", 2, 2), ("callnz-false", 2, 2)):
-        code = vertex_program("vs30")
-        code.defi(0, outer_count, 2, 1)
-        code.defi(1, inner_count, 4, 1)
-        if form.startswith("callnz-"):
-            code.defb(0, form == "callnz-true")
-        position(code)
-        code.emit(Op.MOV, dst(R), src(C))
-        code.emit(Op.LOOP, None, src(AL), src(I))
-        code.emit(Op.ADD, dst(R, mask=1), src(R), src(C, offset=src(AL)))
-        if form == "inline":
-            code.emit(Op.LOOP, None, src(AL), src(I, 1))
-            code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
+    nested = (("inline", 1, 1), ("call", 1, 1), ("call", 2, 2), ("call", 2, 0),
+              ("callnz-true", 2, 2), ("callnz-false", 2, 2))
+    for profile in ("vs20", "vs21", "vs30"):
+        shapes = nested if profile == "vs30" else (("call", 2, 2),)
+        for form, outer_count, inner_count in shapes:
+            code = vertex_program(profile)
+            code.defi(0, outer_count, 2, 1)
+            code.defi(1, inner_count, 4, 1)
+            if form.startswith("callnz-"):
+                code.defb(0, form == "callnz-true")
+            position(code)
+            code.emit(Op.MOV, dst(R), src(C))
+            code.emit(Op.LOOP, None, src(AL), src(I))
+            code.emit(Op.ADD, dst(R, mask=1), src(R), src(C, offset=src(AL)))
+            if form == "inline":
+                code.emit(Op.LOOP, None, src(AL), src(I, 1))
+                code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
+                code.emit(Op.ENDLOOP)
+            elif form == "call":
+                code.emit(Op.CALL, None, src(Reg.LABEL))
+            else:
+                code.emit(Op.CALLNZ, None, src(Reg.LABEL), src(B))
+            code.emit(Op.ADD, dst(R, mask=4), src(R), src(C, offset=src(AL)))
+            code.emit(Op.MOV, dst(R, mask=8), src(C, offset=src(AL)))
             code.emit(Op.ENDLOOP)
-        elif form == "call":
-            code.emit(Op.CALL, None, src(Reg.LABEL))
-        else:
-            code.emit(Op.CALLNZ, None, src(Reg.LABEL), src(B))
-        code.emit(Op.ADD, dst(R, mask=4), src(R), src(C, offset=src(AL)))
-        code.emit(Op.MOV, dst(R, mask=8), src(C, offset=src(AL)))
-        code.emit(Op.ENDLOOP)
-        output(code)
-        if form != "inline":
-            code.emit(Op.RET)
-            code.emit(Op.LABEL, None, src(Reg.LABEL))
-            code.emit(Op.LOOP, None, src(AL), src(I, 1))
-            code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
-            code.emit(Op.ENDLOOP)
-            code.emit(Op.RET)
-        yield Case(f"vs30-{form}-nested-loop-{outer_count}-{inner_count}", code,
-                   tuple((i/16,)*4 for i in range(16)), windows=True,
-                   observation="call-loop-address" if form != "inline" else "")
+            output(code)
+            if form != "inline":
+                code.emit(Op.RET)
+                code.emit(Op.LABEL, None, src(Reg.LABEL))
+                code.emit(Op.LOOP, None, src(AL), src(I, 1))
+                code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
+                code.emit(Op.ENDLOOP)
+                code.emit(Op.RET)
+            name = f"{form}-nested-loop-{outer_count}-{inner_count}"
+            bank = tuple((i/16,)*4 for i in range(16))
+            yield Case(f"{profile}-{name}", code, bank, windows=True)
 
     for form in ("break", "inner", "grandchild", "inherit"):
         code = vertex_program("vs30")
@@ -552,7 +563,7 @@ def targeted():
             code.emit(Op.ENDLOOP)
             code.emit(Op.RET)
         yield Case(f"vs30-call-nested-loop-{form}", code, tuple((i/16,)*4 for i in range(16)),
-                   observation="call-loop-address")
+                   windows=True)
 
     code = Code("ps30")
     code.dcl(V, 0, TEX)
@@ -571,7 +582,7 @@ def targeted():
     code.emit(Op.MOV, dst(R, mask=2), src(V, offset=src(AL)))
     code.emit(Op.ENDLOOP)
     code.emit(Op.RET)
-    yield Case("ps30-call-nested-loop", code, observation="call-loop-address")
+    yield Case("ps30-call-nested-loop", code, windows=True)
 
     for predicated in (False, True):
         code = vertex_program("vs30", data=True)

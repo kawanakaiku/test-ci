@@ -390,6 +390,15 @@ def control_targets(instructions):
     return exits, backs, labels
 
 
+@dataclass
+class Iteration:
+    first: int
+    remaining: int
+    index: int
+    step: int
+    outer_address: tuple | None
+
+
 def execute(shader, constants=(), inputs=(), *, texcoords=(), constant_limit=None, partial="full",
             address="nearest", coissue_order="snapshot", budget=4096):
     """1 頂点または 1 フラグメントを実行し、書き出したレジスターを返す。"""
@@ -462,11 +471,16 @@ def execute(shader, constants=(), inputs=(), *, texcoords=(), constant_limit=Non
                               for before, after in zip(old, value))
 
     def restore_loop():
-        _, _, _, saved = loops.pop()
+        loop = loops.pop()
+        if instructions[loop.first].op == Op.REP:
+            return
+        saved = loop.outer_address
         if saved is None:
             regs.pop((Reg.AL, 0), None)
-        else:
+        elif not calls or any(instructions[parent.first].op == Op.LOOP
+                              for parent in loops[calls[-1][1]:]):
             regs[Reg.AL, 0] = saved
+        # 呼び出し先の最外 LOOP は、最後に実行した番地を呼び出し元へ渡す。
 
     for inst in instructions:
         if inst.op == Op.DEF:
@@ -507,24 +521,25 @@ def execute(shader, constants=(), inputs=(), *, texcoords=(), constant_limit=Non
                 pc = exits[pc]
                 continue
             saved = regs.get((Reg.AL, 0))
-            loops.append((pc, count, step, saved))
+            loops.append(Iteration(pc, count, start, step, saved))
             if op == Op.LOOP:
                 regs[Reg.AL, 0] = (start,) * 4
         elif op in (Op.ENDLOOP, Op.ENDREP):
-            head, left, step, saved = loops[-1]
-            if head != backs[pc]:
+            loop = loops[-1]
+            if loop.first != backs[pc]:
                 raise ValueError("ループの対応が一致しない")
-            if left > 1:
-                loops[-1] = head, left - 1, step, saved
+            if loop.remaining > 1:
+                loop.remaining -= 1
                 if op == Op.ENDLOOP:
-                    regs[Reg.AL, 0] = (regs[Reg.AL, 0][0] + step,) * 4
-                pc = head + 1
+                    loop.index += loop.step
+                    regs[Reg.AL, 0] = (loop.index,) * 4
+                pc = loop.first + 1
                 continue
             restore_loop()
         elif op in (Op.BREAK, Op.BREAKC, Op.BREAKP):
             if (op == Op.BREAK or (op == Op.BREAKP and read(inst.src[0])[0])
                     or (op == Op.BREAKC and compare(inst.control, *(read(s)[0] for s in inst.src)))):
-                pc = exits[loops[-1][0]]
+                pc = exits[loops[-1].first]
                 restore_loop()
                 continue
         elif op in (Op.CALL, Op.CALLNZ):

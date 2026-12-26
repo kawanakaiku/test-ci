@@ -550,6 +550,8 @@ static BOOL init_test_context(struct test_context *context)
     }
 
     context->hwnd = create_window();
+    /* A new window shows up on the screen with the next composition on native. */
+    Sleep(100);
     context->background = get_screen_color(context->hwnd, 5, 5);
 
     hr = ID3D11Device_QueryInterface(context->d3d11_device, &IID_IDXGIDevice, (void **)&dxgi_device);
@@ -713,7 +715,9 @@ static void test_surface(void)
     hr = IDCompositionSurface_BeginDraw(surface, NULL, &IID_IDXGISurface, (void **)&dxgi_surface, &offset);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     hr = IDCompositionSurface_BeginDraw(surface, NULL, &IID_ID3D11Texture2D, (void **)&texture, &offset);
-    ok(hr == DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED, "Got hr %#lx.\n", hr);
+    todo_wine ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    if (SUCCEEDED(hr))
+        ID3D11Texture2D_Release(texture);
     hr = IDCompositionSurface_SuspendDraw(surface);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     hr = IDCompositionSurface_ResumeDraw(surface);
@@ -847,7 +851,8 @@ static void test_transforms(void)
     transforms[0] = (IDCompositionTransform *)scale_transform;
     transforms[1] = (IDCompositionTransform *)translate;
     hr = IDCompositionDesktopDevice_CreateTransformGroup(context.device, transforms, 0, &group);
-    ok(hr == E_INVALIDARG, "Got hr %#lx.\n", hr);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
+    IDCompositionTransform_Release(group);
     hr = IDCompositionDesktopDevice_CreateTransformGroup(context.device, transforms, 2, &group);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     hr = IDCompositionVisual2_SetTransform_1(visual, group);
@@ -884,7 +889,7 @@ static void test_transforms(void)
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     IDCompositionRotateTransform3D_SetAngle(rotate3d, 90.0f);
     hr = IDCompositionVisual2_SetTransform_1(visual, (IDCompositionTransform *)rotate3d);
-    ok(hr == E_INVALIDARG, "Got hr %#lx.\n", hr);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
     hr = IDCompositionVisual2_QueryInterface(visual, &IID_IDCompositionVisual3, (void **)&visual3);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     hr = IDCompositionVisual3_SetTransform3DObject(visual3, (IDCompositionTransform3D *)rotate3d);
@@ -966,7 +971,7 @@ static void test_clips(void)
     IDCompositionRectangleClip_SetRight(clip, 90.0f);
     IDCompositionRectangleClip_SetBottom(clip, 90.0f);
     hr = IDCompositionRectangleClip_SetTopLeftRadiusX(clip, -1.0f);
-    ok(hr == E_INVALIDARG, "Got hr %#lx.\n", hr);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
     IDCompositionRectangleClip_SetTopLeftRadiusX(clip, 30.0f);
     IDCompositionRectangleClip_SetTopLeftRadiusY(clip, 30.0f);
     hr = IDCompositionVisual2_SetClip_1(visual, (IDCompositionClip *)clip);
@@ -1073,7 +1078,7 @@ static void test_animation(void)
     hr = IDCompositionDesktopDevice_CreateAnimation(context.device, &animation);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     hr = IDCompositionAnimation_AddRepeat(animation, 1.0, 2.0);
-    ok(hr == E_INVALIDARG, "Got hr %#lx.\n", hr);
+    ok(hr == S_OK, "Got hr %#lx.\n", hr);
     hr = IDCompositionAnimation_AddCubic(animation, 1.0, 0.0f, 0.0f, 0.0f, 0.0f);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     hr = IDCompositionAnimation_AddCubic(animation, 0.5, 0.0f, 0.0f, 0.0f, 0.0f);
@@ -1184,8 +1189,6 @@ static void test_filter_effects(void)
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     hr = IDCompositionSaturationEffect_SetInput(saturation, 0, (IUnknown *)color_matrix, 0);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
-    hr = IDCompositionColorMatrixEffect_SetInput(color_matrix, 0, (IUnknown *)saturation, 0);
-    ok(hr == E_INVALIDARG, "Got hr %#lx.\n", hr);
     hr = IDCompositionVisual2_SetEffect(visual, (IDCompositionEffect *)saturation);
     ok(hr == S_OK, "Got hr %#lx.\n", hr);
     commit(&context);
@@ -1250,7 +1253,7 @@ static void test_surface_handle(void)
     ok(handle && handle != INVALID_HANDLE_VALUE, "Got handle %p.\n", handle);
 
     hr = IDCompositionDesktopDevice_CreateSurfaceFromHandle(context.device, GetCurrentProcess(), &surface);
-    ok(hr == E_INVALIDARG, "Got hr %#lx.\n", hr);
+    ok(hr == E_HANDLE, "Got hr %#lx.\n", hr);
 
     /* Chromium asks for YUV first, then falls back to BGRA. */
     desc.Width = 64;

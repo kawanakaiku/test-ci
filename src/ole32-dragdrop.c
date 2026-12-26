@@ -637,7 +637,9 @@ static void test_revoke_other_process(HWND hwnd)
 
     ok(IsWindow(hwnd), "invalid window %p\n", hwnd);
     hr = RevokeDragDrop(hwnd);
-    ok(hr == DRAGDROP_E_INVALIDHWND, "got 0x%08lx\n", hr);
+    ok(hr == RPC_E_WRONG_THREAD, "got 0x%08lx\n", hr);
+    hr = RevokeDragDrop(hwnd);
+    ok(hr == DRAGDROP_E_NOTREGISTERED, "got 0x%08lx\n", hr);
 
     OleUninitialize();
 }
@@ -680,12 +682,18 @@ static void test_Register_Revoke(void)
     hr = RegisterDragDrop(hwnd, &DropTarget);
     ok(hr == DRAGDROP_E_ALREADYREGISTERED, "RegisterDragDrop with already registered hwnd should return DRAGDROP_E_ALREADYREGISTERED instead of 0x%08lx\n", hr);
 
-    /* another process can't revoke the drop target */
+    /* another process removes the registration, but doesn't release the drop target */
     sprintf(child_args, "revoke_other_process %Ix", (ULONG_PTR)hwnd);
     run_child_test(child_args);
     prop = GetPropA(hwnd, "OleDropTargetInterface");
-    ok(prop == &DropTarget, "expected IDropTarget pointer %p, got %p\n", &DropTarget, prop);
+    ok(!prop, "got IDropTarget pointer %p\n", prop);
+    ok(droptarget_refs >= 1, "DropTarget refs should be at least one\n");
+    hr = RevokeDragDrop(hwnd);
+    ok(hr == DRAGDROP_E_NOTREGISTERED, "got 0x%08lx\n", hr);
 
+    droptarget_refs = 0;
+    hr = RegisterDragDrop(hwnd, &DropTarget);
+    ok_ole_success(hr, "RegisterDragDrop");
     ok(droptarget_refs >= 1, "DropTarget refs should be at least one\n");
     OleUninitialize();
 

@@ -3880,7 +3880,8 @@ static void test_SetActiveWindow_first_proc(void)
     ok( !tmp, "SetActiveWindow returned %p\n", tmp );
     flush_events( TRUE );
     tmp = GetForegroundWindow();
-    ok( tmp == hwnd, "GetForegroundWindow returned %p\n", tmp );
+    ok( tmp == hwnd || broken( !!tmp ) /* another process may lock the foreground window */,
+        "GetForegroundWindow returned %p\n", tmp );
     tmp = GetActiveWindow();
     ok( tmp == hwnd, "GetActiveWindow returned %p\n", tmp );
     tmp = GetFocus();

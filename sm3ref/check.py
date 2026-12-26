@@ -80,14 +80,16 @@ class Case:
     data: tuple = DATA
     observation: str = ""
     address: str = "nearest"
-    check_mask: int = 15
+    texcoord_mask: int = 15
     coissue_order: str = "snapshot"
     windows: bool = False
 
     def expected(self, partial="full"):
         shader = decode(self.code.tokens())
         inputs = (self.data, self.data[::-1]) if shader.pixel else (ZERO, self.data)
-        values = execute(shader, self.constants, inputs, texcoords=(self.data,),
+        coord = tuple(x if self.texcoord_mask & (1 << i) else float(i == 3)
+                      for i, x in enumerate(self.data))
+        values = execute(shader, self.constants, inputs, texcoords=(coord,),
                          constant_limit=None if shader.pixel else 256,
                          address=self.address, partial=partial,
                          coissue_order=self.coissue_order)
@@ -96,7 +98,7 @@ class Case:
         return values[output]
 
     def record(self):
-        vs, ps = ((vs_pass(self.code.major), self.code) if self.code.pixel else
+        vs, ps = ((vs_pass(self.code.major, texcoord_mask=self.texcoord_mask), self.code) if self.code.pixel else
                   (self.code, ps_pass(self.code.major)))
         v, p = vs.tokens(), ps.tokens()
         words = (*v, *p, *map(float_word, self.data),
@@ -120,20 +122,20 @@ def position(code):
     code.emit(Op.MOV, dst(O if code.major == 3 else Reg.RASTOUT), src(V))
 
 
-def output(code, value=src(R)):
+def output(code, value=src(R), *, mask=15):
     if code.pixel:
         file, index = (R, 0) if code.major == 1 else (Reg.COLOR, 0)
     else:
         file, index = O, int(code.major == 3)
-    code.emit(Op.MOV, dst(file, index), value)
+    code.emit(Op.MOV, dst(file, index, mask), value)
 
 
-def vs_pass(pixel_major):
+def vs_pass(pixel_major, *, texcoord_mask=15):
     code = vertex_program("vs30" if pixel_major == 3 else "vs11", data=True)
     if pixel_major == 3:
         code.dcl(O, 2, TEX, 1)
     position(code)
-    output(code, src(V, 1))
+    output(code, src(V, 1), mask=texcoord_mask)
     if pixel_major == 3:
         code.emit(Op.MOV, dst(O, 2), src(V, 1, "wzyx"))
     return code
@@ -169,10 +171,10 @@ def arithmetic(profile, rng, number):
                 modifiers += (6,)
             if not few:
                 modifiers += (7, 8)
-            swizzles = ("xyzw", "w", "z") if few and mask == 8 else (
-                ("xyzw", "w") if few else ("xyzw", "x", "y", "z", "w"))
-            operands = tuple(src(R, rng.randrange(2 if few else 4), rng.choice(swizzles),
-                                 rng.choice(modifiers)) for _ in range(arity))
+            swizzles = ("xyzw", "w") if few else ("xyzw", "x", "y", "z", "w")
+            sources = tuple(src(R, i, rng.choice(swizzles), rng.choice(modifiers))
+                            for i in range(2 if few else 4))
+            operands = tuple(rng.choice(sources) for _ in range(arity))
             dest = rng.randrange(2 if few else 4)
             code.emit(op, dst(R, dest, mask,
                               rng.choice((0, 0, SAT)), rng.choice((0, 0, 1, -1))), *operands)
@@ -197,12 +199,13 @@ def arithmetic(profile, rng, number):
                 swizzles += ("zzxy",)
             mask = rng.randrange(1, 16)
             if op == Op.FRC:
-                mod &= ~SAT
+                mod = 0
                 if major == 1:
                     mask = rng.choice((2, 3))
             modifiers = (0, 1, 11, 12) if major == 3 else (0, 1)
-            args = tuple(src(R, rng.randrange(4), rng.choice(swizzles), rng.choice(modifiers))
-                         for _ in range(ops[op]))
+            sources = tuple(src(R, i, rng.choice(swizzles), rng.choice(modifiers))
+                            for i in range(4))
+            args = tuple(rng.choice(sources) for _ in range(ops[op]))
             dest = rng.randrange(4)
             code.emit(op, dst(R, dest, mask, mod), *args)
     value = src(R, dest)
@@ -301,6 +304,15 @@ def targeted():
         code.emit(Op.MOV, dst(R), src(A))
         yield Case(f"{profile}-texcoord", code, data=(-.25, .5, 1.25, .75),
                    windows=True)
+
+        code = Code(profile)
+        code.emit(Op.TEXCOORD, dst(A))
+        encode_ps1(code, src(A))
+        for suffix, w, mask in (("w-negative", -.25, 15), ("w-large", 1.25, 15),
+                                ("no-w", .75, 7)):
+            yield Case(f"{profile}-texcoord-{suffix}", code, (*BASIS, (.25,)*4, (.5,)*4),
+                       data=(-.25, .5, 1.25, w), texcoord_mask=mask,
+                       observation="texcoord-w")
 
     for profile in ("ps11", "ps12", "ps13", "ps14"):
         for local in (False, True):
@@ -419,31 +431,40 @@ def targeted():
         output(code)
         yield Case(f"{profile}-matrix", code, (*BASIS, DATA), windows=True)
 
-    for called in (False, True):
+    for form, outer_count, inner_count in (("inline", 1, 1), ("call", 1, 1),
+                                           ("call", 2, 2), ("call", 2, 0),
+                                           ("callnz-true", 2, 2), ("callnz-false", 2, 2)):
         code = vertex_program("vs30")
-        code.defi(0, 1, 2, 1)
-        code.defi(1, 1, 4, 1)
+        code.defi(0, outer_count, 2, 1)
+        code.defi(1, inner_count, 4, 1)
+        if form.startswith("callnz-"):
+            code.defb(0, form == "callnz-true")
         position(code)
+        code.emit(Op.MOV, dst(R), src(C))
         code.emit(Op.LOOP, None, src(AL), src(I))
-        code.emit(Op.MOV, dst(R, mask=1), src(C, offset=src(AL)))
-        if called:
+        code.emit(Op.ADD, dst(R, mask=1), src(R), src(C, offset=src(AL)))
+        if form == "inline":
+            code.emit(Op.LOOP, None, src(AL), src(I, 1))
+            code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
+            code.emit(Op.ENDLOOP)
+        elif form == "call":
             code.emit(Op.CALL, None, src(Reg.LABEL))
         else:
-            code.emit(Op.LOOP, None, src(AL), src(I, 1))
-            code.emit(Op.MOV, dst(R, mask=2), src(C, offset=src(AL)))
-            code.emit(Op.ENDLOOP)
-        code.emit(Op.MOV, dst(R, mask=12), src(C, offset=src(AL)))
+            code.emit(Op.CALLNZ, None, src(Reg.LABEL), src(B))
+        code.emit(Op.ADD, dst(R, mask=4), src(R), src(C, offset=src(AL)))
+        code.emit(Op.MOV, dst(R, mask=8), src(C, offset=src(AL)))
         code.emit(Op.ENDLOOP)
         output(code)
-        if called:
+        if form != "inline":
             code.emit(Op.RET)
             code.emit(Op.LABEL, None, src(Reg.LABEL))
             code.emit(Op.LOOP, None, src(AL), src(I, 1))
-            code.emit(Op.MOV, dst(R, mask=2), src(C, offset=src(AL)))
+            code.emit(Op.ADD, dst(R, mask=2), src(R), src(C, offset=src(AL)))
             code.emit(Op.ENDLOOP)
             code.emit(Op.RET)
-        yield Case(f"vs30-{'call' if called else 'inline'}-nested-loop", code,
-                   tuple((i/16,)*4 for i in range(8)), windows=True)
+        yield Case(f"vs30-{form}-nested-loop-{outer_count}-{inner_count}", code,
+                   tuple((i/16,)*4 for i in range(16)), windows=True,
+                   observation="call-loop-address" if form != "inline" else "")
 
     for predicated in (False, True):
         code = vertex_program("vs30", data=True)
@@ -510,8 +531,7 @@ def agree(case, actual):
     strict = case.expected()
     half = case.expected(partial="half")
     for expected in (strict, half):
-        if all(not (case.check_mask & (1 << i)) or close(a, b)
-               for i, (a, b) in enumerate(zip(actual, expected, strict=True))):
+        if all(close(a, b) for a, b in zip(actual, expected, strict=True)):
             return True
     return False
 

@@ -158,7 +158,9 @@ def arithmetic(profile, rng, number):
     for i in range(2 if pixel and major == 1 and profile != "ps14" else 4):
         code.emit(Op.MOV, dst(R, i), src(C, i))
     if pixel and major == 1:
-        ops = (Op.ADD, Op.MUL, Op.MAD, Op.MOV)
+        ops = (Op.ADD, Op.MUL, Op.MOV)
+        if profile != "ps11":
+            ops += (Op.MAD,)
         if profile == "ps14":
             ops += (Op.CMP, Op.DP3, Op.DP4, Op.LRP)
         for _ in range(3):
@@ -205,8 +207,12 @@ def arithmetic(profile, rng, number):
             modifiers = (0, 1, 11, 12) if major == 3 else (0, 1)
             sources = tuple(src(R, i, rng.choice(swizzles), rng.choice(modifiers))
                             for i in range(4))
-            args = tuple(rng.choice(sources) for _ in range(ops[op]))
             dest = rng.randrange(4)
+            if op == Op.LRP:
+                # Windows の検証器が受け付ける別々のレジスターを選ぶ。
+                args = rng.sample([operand for i, operand in enumerate(sources) if i != dest], 3)
+            else:
+                args = tuple(rng.choice(sources) for _ in range(ops[op]))
             code.emit(op, dst(R, dest, mask, mod), *args)
     value = src(R, dest)
     if pixel and major == 1:
@@ -217,10 +223,37 @@ def arithmetic(profile, rng, number):
     return Case(f"{profile}-alu-{number:04d}", code, rows)
 
 
+def flow(profile, rng, number):
+    pixel = profile == "ps30"
+    code = Code(profile) if pixel else vertex_program(profile)
+    count = rng.randrange(6)
+    initial = rng.randrange(-2, 3) / 16
+    threshold = rng.randrange(-1, 7) / 16
+    branch = rng.randrange(-2, 3) / 16
+    rows = ((initial,)*4, (threshold,)*4, (1/16,)*4, (branch,)*4, *BASIS)
+    code.defi(0, count)
+    if not pixel:
+        position(code)
+    code.emit(Op.MOV, dst(R), src(C))
+    code.emit(Op.MOV, dst(R, 1), src(C, 4))
+    code.emit(Op.REP, None, src(I))
+    code.emit(Op.ADD, dst(R, mask=8), src(R), src(C, 2))
+    code.emit(Op.SETP, dst(P, mask=8), src(R, swizzle="w"), src(C, 1, "w"), control=1)
+    code.emit(Op.BREAKP, None, src(P, swizzle="w"))
+    code.emit(Op.IFC, None, src(R, swizzle="w"), src(C, 3, "w"), control=1)
+    code.emit(Op.MAD, dst(R, mask=7), src(R), src(C, 7), src(R, 1))
+    code.emit(Op.ELSE)
+    code.emit(Op.ADD, dst(R, mask=7), src(R), src(C, 6))
+    code.emit(Op.ENDIF)
+    code.emit(Op.ENDREP)
+    output(code)
+    return Case(f"{profile}-flow-{number:04d}", code, rows)
+
+
 def encode_ps1(code, value=src(R)):
-    # 浮動小数点 RT でも Windows は PS 1.x の最終色を [0,1] に収める。
     # 色にする前に入力を縮め、負値や 1 を超えた成分を観測できるようにする。
-    code.emit(Op.MAD, dst(R), value, src(C, 4), src(C, 5))
+    # Windows の PS 1.x の最終色と同じ範囲に明示的に収める。
+    code.emit(Op.MAD, dst(R, modifier=SAT), value, src(C, 4), src(C, 5))
 
 
 def targeted():
@@ -312,7 +345,7 @@ def targeted():
                                 ("no-w", .75, 7)):
             yield Case(f"{profile}-texcoord-{suffix}", code, (*BASIS, (.25,)*4, (.5,)*4),
                        data=(-.25, .5, 1.25, w), texcoord_mask=mask,
-                       observation="texcoord-w")
+                       windows=True, observation="varying-default" if mask != 15 else "")
 
     for profile in ("ps11", "ps12", "ps13", "ps14"):
         for local in (False, True):
@@ -512,6 +545,8 @@ def choose_cases(args):
         cases = [c for c in cases if c.windows or c.observation or c.name.endswith("-copy")]
     for profile in PROFILES:
         cases.extend(arithmetic(profile, rng, i) for i in range(args.count))
+    for profile in ("vs30", "ps30"):
+        cases.extend(flow(profile, rng, i) for i in range(args.count // 3))
     if args.match:
         cases = [c for c in cases if any(term in c.name for term in args.match)]
     if not cases:

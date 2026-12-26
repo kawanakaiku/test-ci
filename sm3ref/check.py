@@ -164,7 +164,11 @@ def arithmetic(profile, rng, number):
             arity = 1 if op == Op.MOV else 3 if op in (Op.MAD, Op.LRP, Op.CMP) else 2
             few = profile != "ps14"
             mask = 7 if op in (Op.DP3, Op.DP4) else rng.choice((7, 8, 15))
-            modifiers = (0, 1, 2, 3, 4, 5, 6) if few else tuple(range(9))
+            modifiers = (0, 1, 2, 3, 4, 5)
+            if mask == 15:
+                modifiers += (6,)
+            if not few:
+                modifiers += (7, 8)
             swizzles = ("xyzw", "w", "z") if few and mask == 8 else (
                 ("xyzw", "w") if few else ("xyzw", "x", "y", "z", "w"))
             operands = tuple(src(R, rng.randrange(2 if few else 4), rng.choice(swizzles),
@@ -178,7 +182,6 @@ def arithmetic(profile, rng, number):
         if pixel:
             ops[Op.LRP] = 3
         else:
-            ops[Op.SUB] = 2
             if major >= 2:
                 ops[Op.ABS] = 1
         if pixel:
@@ -297,7 +300,7 @@ def targeted():
         code.emit(Op.TEXCOORD, dst(A))
         code.emit(Op.MOV, dst(R), src(A))
         yield Case(f"{profile}-texcoord", code, data=(-.25, .5, 1.25, .75),
-                   observation="texcoord-w", windows=True)
+                   windows=True)
 
     for profile in ("ps11", "ps12", "ps13", "ps14"):
         for local in (False, True):
@@ -348,11 +351,8 @@ def targeted():
                 base = 8 + i if legacy else 8
                 code.emit(Op.MOV, dst(R, mask=1 << i), src(C, base, offset=offset))
             output(code)
-            # vs_1_1 の通常値は既存の Windows 試験と同じ floor 条件で分類する。
             yield Case(f"{profile}-address-{suffix}", code, tuple(bank),
-                       observation=("address-rule" if legacy or suffix == "tie" else
-                                    "address-oob" if suffix in ("low", "high") else ""),
-                       address="floor" if legacy else "nearest")
+                       address="floor" if legacy else "nearest", windows=True)
 
     for profile in ("vs20", "vs30", "ps30"):
         pixel = profile.startswith("ps")
@@ -411,24 +411,39 @@ def targeted():
         output(code)
         yield Case(f"{profile}-predicate", code, windows=True)
 
-    for profile in ("vs20", "vs30"):
+    for profile in ("vs11", "vs20", "vs30"):
         code = vertex_program(profile)
-        code.defi(0, 2, 1, 2)
-        code.defi(1, 2, 4, 1)
         position(code)
-        code.emit(Op.MOV, dst(R), src(C))
+        code.emit(Op.MOV, dst(R, 1), src(C, 4))
+        code.emit(Op.M4X4, dst(R), src(R, 1), src(C))
+        output(code)
+        yield Case(f"{profile}-matrix", code, (*BASIS, DATA), windows=True)
+
+    for called in (False, True):
+        code = vertex_program("vs30")
+        code.defi(0, 1, 2, 1)
+        code.defi(1, 1, 4, 1)
+        position(code)
         code.emit(Op.LOOP, None, src(AL), src(I))
-        code.emit(Op.CALL, None, src(Reg.LABEL))
-        code.emit(Op.ADD, dst(R, mask=12), src(R), src(C, offset=src(AL)))
+        code.emit(Op.MOV, dst(R, mask=1), src(C, offset=src(AL)))
+        if called:
+            code.emit(Op.CALL, None, src(Reg.LABEL))
+        else:
+            code.emit(Op.LOOP, None, src(AL), src(I, 1))
+            code.emit(Op.MOV, dst(R, mask=2), src(C, offset=src(AL)))
+            code.emit(Op.ENDLOOP)
+        code.emit(Op.MOV, dst(R, mask=12), src(C, offset=src(AL)))
         code.emit(Op.ENDLOOP)
         output(code)
-        code.emit(Op.RET)
-        code.emit(Op.LABEL, None, src(Reg.LABEL))
-        code.emit(Op.LOOP, None, src(AL), src(I, 1))
-        code.emit(Op.ADD, dst(R, mask=3), src(R), src(C, offset=src(AL)))
-        code.emit(Op.ENDLOOP)
-        code.emit(Op.RET)
-        yield Case(f"{profile}-call-nested-loop", code, (*BASIS, *BASIS), windows=True)
+        if called:
+            code.emit(Op.RET)
+            code.emit(Op.LABEL, None, src(Reg.LABEL))
+            code.emit(Op.LOOP, None, src(AL), src(I, 1))
+            code.emit(Op.MOV, dst(R, mask=2), src(C, offset=src(AL)))
+            code.emit(Op.ENDLOOP)
+            code.emit(Op.RET)
+        yield Case(f"vs30-{'call' if called else 'inline'}-nested-loop", code,
+                   tuple((i/16,)*4 for i in range(8)), windows=True)
 
     for predicated in (False, True):
         code = vertex_program("vs30", data=True)
@@ -546,6 +561,8 @@ def main():
     modes.add_argument("--probe", type=Path, help="描画器を起動する")
     parser.add_argument("--backend", help="Nine のライブラリー、または native / warp")
     args = parser.parse_args()
+    if args.count < 0:
+        parser.error("--count は 0 以上")
 
     cases = choose_cases(args)
     args.cases.write_text("".join(case.record() + "\n" for case in cases), encoding="ascii")

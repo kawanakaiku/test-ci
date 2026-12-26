@@ -433,7 +433,9 @@ def execute(shader, constants=(), inputs=(), *, texcoords=(), constant_limit=Non
             if shader.minor == 4:
                 value = src[0][:3] + (math.nan,)
             else:
-                value = tuple(saturate(x) for x in coords[dst.index][:3]) + (1.,)
+                coord = coords[dst.index]
+                # Windows の D3D9 では頂点が書いた w がそのまま届く。
+                value = tuple(saturate(x) for x in coord[:3]) + coord[3:]
         elif op in MATRIX:
             n, rows = MATRIX[op]
             a, b = inst.src

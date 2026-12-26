@@ -1,0 +1,15 @@
+name: thonny-focus-probe
+on: push
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          curl -sSLo t.zip https://github.com/thonny/thonny/releases/download/v5.0.1/thonny-5.0.1-windows-portable-x64.zip
+          echo "031f2df02ca1e849cb677f5f2597e23e5826e8aab9bcaa96e05170667155ae9f *t.zip" | sha256sum -c
+          7z x -y -oth t.zip > /dev/null
+          PY=$(find th -name python.exe | head -1); EX=$(find th -name thonny.exe | head -1)
+          "$PY" -I thonnyfocus.py "$(cygpath -w "$PWD/$EX")" "$(cygpath -w "$PWD/work")"

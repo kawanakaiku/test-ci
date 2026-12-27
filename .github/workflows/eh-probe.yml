@@ -1,0 +1,30 @@
+name: MSVC exception handling
+on:
+  push:
+    branches: [winetest-probe]
+    paths: ['eh-probe/**', '.github/workflows/eh-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86, x64-fh3, x64-fh4]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run
+        shell: pwsh
+        run: ./eh-probe/run.ps1 -Target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eh-${{ matrix.target }}
+          path: |
+            results/*.exe
+            results/*.txt
+          if-no-files-found: error
+          retention-days: 14

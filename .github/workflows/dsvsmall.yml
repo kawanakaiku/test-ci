@@ -25,3 +25,18 @@ jobs:
             & .\probe.exe $api warp
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+  d3d9:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Windows SDK で組み立てる
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%I\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /std:c11 /O2 /W4 dsvsmall\probe9.c /link d3d9.lib user32.lib
+      - name: D3D9 WARP で結び付けと色を記録する
+        shell: pwsh
+        run: |
+          & .\probe9.exe warp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

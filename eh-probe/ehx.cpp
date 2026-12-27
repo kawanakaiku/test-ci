@@ -473,6 +473,27 @@ static NOINLINE void s2(void) { RaiseException(0xe0000002, 0, 0, 0); }
 static NOINLINE void re(void) { ts("r "); throw; }
 #ifndef NO_SETJMP
 static NOINLINE void jm(void) { do_jump(3); }
+/* 1 つの関数の中で catch を 3 つ重ね、at 番目の深さで外へ投げ直す (at が 0 なら、内側から順に 2 回投げ直す) */
+static NOINLINE void nest(int at, fn in = 0) {
+    try {
+        try { x1(); }
+        catch (X &e) {
+            D d(1); tn("c(", e.v, ") ");
+            try { x2(); }
+            catch (X &f) {
+                D d(2); tn("c(", f.v, ") ");
+                try { x3(); }
+                catch (X &g) { D d(3); tn("c(", g.v, ") "); if (in) in(); if (at == 3 || !at) re(); }
+                if (at == 2) re();
+            }
+            if (at == 1) re();
+        }
+    } catch (X &e) { tn("C(", e.v, ") "); if (!at) re(); }
+    tu();
+}
+/* catch・__finally の中から return で抜ける */
+static NOINLINE int leave_ret(int k) { try { x1(); } catch (X e) { D d(4); tn("v(", e.v, ") "); if (k) return e.v; } return 9; }
+static NOINLINE int leave_ret2(void) { try { x1(); } catch (X &) { try { x2(); } catch (X e) { D d(4); return e.v; } } return 9; }
 static NOINLINE void withjump(fn a) { if (SAVE_JUMP()) { ts("j "); tu(); return; } a(); }
 #endif
 static NOINLINE void show_trace(const char *name, fn a)
@@ -494,7 +515,11 @@ static void traces(void)
     L(re_in_fin, cx(x1, G(cx(G(sf(1, x2, re)))))); L(re_in_flt, cx(x1, G(sx(1, s1, re)))); L(re_after_inner, cx(G(cx(x1, G(cx(x2); re())))));
     L(re_seh_between, cx(G(cx(x1, G(sx(1, s1); re())))));
     /* catch の中から別の例外で抜ける */
-    L(new_out, cxd(x1, x2)); L(new_out_cx, cx(G(cxd(x1, x2)))); L(new_out_seh, cxd(x1, s2)); L(new_same, same(x1, x2)); L(new_fin, cx(G(cx(x1, G(sf(1, x2, x3))))));
+    L(re_second, cx(G(cx(G(sf(1, x1, x2)), re)))); L(re_second_any, cx(G(ca(G(sf(1, x1, x2)), re)))); L(re_second_seh, sx(9, G(ca(G(sf(1, x1, s2)), re))));
+    L(re_value_dtor, cx(G(cv(x1, G(dd(5, re, G(cx(x2)))))))); L(nest_0, cx(G(nest(0)))); L(nest_1, nest(1)); L(nest_2, nest(2)); L(nest_3, nest(3)); L(nest_4, nest(4));
+    L(nest_fin, nest(2, G(cx(G(sf(1, x1, x3)))))); L(nest_seh, nest(1, G(sx(1, x3)))); L(nest_twice, nest(1); nest(2, G(cx(x1))); nest(3, G(nest(1))));
+    L(new_out, cxd(x1, x2));
+    L(leave_ret, tn("=", leave_ret(1), " "); tn("=", leave_ret(0), " "); tn("=", leave_ret2(), " ")); L(leave_3, cx(G(cx(x1, G(cx(x2, G(sf(1, x3, G(cx(x1)))))))))); L(leave_ret_fin, cx(G(cx(x3, G(cx(G(sf(1, x1, G(tn("=", leave_ret2(), " "))))); re()))))); L(new_out_cx, cx(G(cxd(x1, x2)))); L(new_out_seh, cxd(x1, s2)); L(new_same, same(x1, x2)); L(new_fin, cx(G(cx(x1, G(sf(1, x2, x3))))));
     L(leave_deep, cx(x3, G(cx(G(cx(x1, G(sf(1, x2)))))))); L(leave_deep_seh, cx(x3, G(sx(2, G(cx(x1, G(sf(1, s2)))))))); L(leave_value, cx(G(cv(x1, x2))));
     /* __except が C++ の例外を受ける */
     L(seh_cxx, sx(1, x1)); L(seh_cxx_dtor, sx(1, G(dd(4, x1)))); L(seh_cxx_fin, sx(1, G(sf(2, x1)))); L(fin_seh_cxx, sx(1, G(sf(1, s1, x2)))); L(fin_cxx_cxx, cx(G(sf(1, x1, x2)))); L(fin_cxx_seh, sx(1, G(sf(1, x1, s2))));

@@ -437,6 +437,84 @@ static NOINLINE int n_code(DWORD code)
 static NOINLINE int n_codes(void) { return 900000 + n_code(0) * 10000 + n_code(0xc0000027) * 1000 + n_code(0x80000026) * 100 + n_code(0xe06d7363) * 10 + n_code(0xe0000001); }
 #endif
 
+/* ---- 処理の順番 ---- 値でなく順番を文字列で見る。部品を組み合わせて形を作り、出力の全行を Windows と比べる。
+ * +n 投げる物を作る  =n 写す  -n 消す  c(n) 受けた  r 投げ直す  F(k,n) k 番のフィルターが見た (n は SEH の番号、C++ は x)
+ * x(n) __except の中  f(k,a) k 番の __finally (a は異常な終わり)  d(n) 手元の物の後始末  j longjmp で戻った  uN その時の数 */
+static char trace[600], *tp;
+static NOINLINE void tc(char c) { if (tp < trace + sizeof(trace) - 40) *tp++ = c; *tp = 0; }
+static NOINLINE void ts(const char *s) { while (*s) tc(*s++); }
+static NOINLINE void tn(const char *a, int n, const char *b) { ts(a); if (tp < trace + sizeof(trace) - 40) tp = num(tp, n); ts(b); }
+static NOINLINE void tu(void) { tn("u", uncaught_count(), " "); }
+struct X { int v; X(int n) : v(n) { tn("+", v, " "); } X(const X &o) : v(o.v) { tn("=", v, " "); } ~X() { tn("-", v, " "); } };
+typedef void (*fn)(void);
+static NOINLINE void tcode(DWORD c) { if (c == 0xe06d7363) tc('x'); else tn("", (int)(c & 0xffff), ""); }
+static NOINLINE int flt(int k, DWORD c, int ret, fn in) { tn("F(", k, ","); tcode(c); ts(") "); if (in) in(); return ret; }
+static NOINLINE void done(DWORD c) { ts("x("); tcode(c); ts(") "); tu(); }
+static NOINLINE void ffin(int k, int a, fn in) { tn("f(", k, ","); tn("", a ? 1 : 0, ") "); tu(); if (in) in(); }
+struct D { int n; fn in; D(int k, fn f = 0) : n(k), in(f) {} ~D() { tn("d(", n, ") "); tu(); if (in) in(); } };
+/* in はフィルターの 1 回目だけ呼ぶ (中で投げると、同じフィルターがもう一度呼ばれる) */
+static NOINLINE fn once(fn volatile *f) { fn v = *f; *f = 0; return v; }
+static NOINLINE void sx(int k, fn a, fn in = 0, int ret = 1) { fn volatile f = in; __try { a(); } __except (flt(k, _exception_code(), ret, once(&f))) { done(_exception_code()); } }
+static NOINLINE void sf(int k, fn a, fn b = 0) { __try { a(); } __finally { ffin(k, _abnormal_termination(), b); } }
+static NOINLINE void cx(fn a, fn b = 0) { try { a(); } catch (X &e) { tn("c(", e.v, ") "); if (b) b(); } tu(); }
+static NOINLINE void cxd(fn a, fn b) { try { a(); } catch (X &e) { D d(8); tn("c(", e.v, ") "); if (b) b(); } tu(); }
+static NOINLINE void cv(fn a, fn b = 0) { try { a(); } catch (X e) { tn("v(", e.v, ") "); if (b) b(); } tu(); }
+static NOINLINE void ca(fn a, fn b = 0) { try { a(); } catch (...) { ts("c(...) "); if (b) b(); } tu(); }
+static NOINLINE void ci(fn a) { try { a(); } catch (int) { ts("c(int) "); } tu(); }
+static NOINLINE void dd(int k, fn a, fn in = 0) { D d(k, in); a(); sink++; }
+/* 1 つの関数の中に、catch を抜ける投げ直しと外の try がある形 */
+static NOINLINE void same(fn a, fn b) { try { try { a(); } catch (X &e) { D d(8); tn("c(", e.v, ") "); b(); } } catch (int) { ts("c(int) "); } catch (X &e) { tn("C(", e.v, ") "); } tu(); }
+static NOINLINE void nop(void) { sink++; }
+static NOINLINE void x1(void) { if (!sink || sink) throw X(1); }
+static NOINLINE void x2(void) { if (!sink || sink) throw X(2); }
+static NOINLINE void x3(void) { if (!sink || sink) throw X(3); }
+static NOINLINE void s1(void) { RaiseException(0xe0000001, 0, 0, 0); }
+static NOINLINE void s2(void) { RaiseException(0xe0000002, 0, 0, 0); }
+static NOINLINE void re(void) { ts("r "); throw; }
+#ifndef NO_SETJMP
+static NOINLINE void jm(void) { do_jump(3); }
+static NOINLINE void withjump(fn a) { if (SAVE_JUMP()) { ts("j "); tu(); return; } a(); }
+#endif
+static NOINLINE void show_trace(const char *name, fn a)
+{
+    tp = trace; *tp = 0; sx(9, a); tu(); ts("\r\n");
+    out(name); out(": "); out(trace);
+}
+#define L(name, ...) do { if (++cur == only || !only) show_trace(#name, [] { __VA_ARGS__; }); } while (0)
+#define G(...) [] { __VA_ARGS__; }
+static void traces(void)
+{
+    /* 投げ直しを受ける所が catch の中に無い。catch を抜けるのと、外のフィルターのどちらが先か */
+    L(re_out, ca(x1, re)); L(re_out_dtor, cxd(x1, re)); L(re_out_cx, cx(G(cxd(x1, re)))); L(re_out_fin, sf(1, G(cxd(x1, re))));
+    L(re_out_filter, cx(G(sx(1, G(cxd(x1, re)), 0, 0)))); L(re_out_two, cx(G(cxd(G(cxd(x1, re)), re)))); L(re_same, same(x1, re)); L(re_same_out, cx(G(same(x1, G(sf(1, re))))));
+    L(re_through, cx(G(sf(1, G(ca(x1, re)))))); L(re_through_cxx, cx(G(sf(1, G(ca(x1, re)), G(cx(x2)))))); L(re_through_seh, cx(G(sf(1, G(ca(x1, re)), G(sx(2, s2))))));
+    L(re_through_new, cx(G(sf(1, G(ca(x1, re)), x2)))); L(re_through_newseh, cx(G(sf(1, G(ca(x1, re)), s2)))); L(re_through_newseh2, sx(2, G(cx(G(sf(1, G(cxd(x1, re)), s2))))));
+    L(re_value, cv(G(cv(x1, re)))); L(re_nested_try, cx(x1, G(ci(re)))); L(re_nested_try_out, cx(G(cxd(x1, G(ci(re)))))); L(re_dtor_in, cx(G(cx(x1, G(dd(4, re))))));
+    L(re_in_seh, cx(x1, G(sx(1, re)))); L(re_in_seh_dtor, cx(x1, G(sx(1, G(dd(4, re)))))); L(re_in_seh_ci, cx(x1, G(sx(1, G(ci(re)))))); L(re_in_cx, cx(x1, G(cx(re)))); L(re_in_cx_after, cx(x1, G(cx(re); tu(); cx(x2))));
+    L(re_in_fin, cx(x1, G(cx(G(sf(1, x2, re)))))); L(re_in_flt, cx(x1, G(sx(1, s1, re)))); L(re_after_inner, cx(G(cx(x1, G(cx(x2); re())))));
+    L(re_seh_between, cx(G(cx(x1, G(sx(1, s1); re())))));
+    /* catch の中から別の例外で抜ける */
+    L(new_out, cxd(x1, x2)); L(new_out_cx, cx(G(cxd(x1, x2)))); L(new_out_seh, cxd(x1, s2)); L(new_same, same(x1, x2)); L(new_fin, cx(G(cx(x1, G(sf(1, x2, x3))))));
+    L(leave_deep, cx(x3, G(cx(G(cx(x1, G(sf(1, x2)))))))); L(leave_deep_seh, cx(x3, G(sx(2, G(cx(x1, G(sf(1, s2)))))))); L(leave_value, cx(G(cv(x1, x2))));
+    /* __except が C++ の例外を受ける */
+    L(seh_cxx, sx(1, x1)); L(seh_cxx_dtor, sx(1, G(dd(4, x1)))); L(seh_cxx_fin, sx(1, G(sf(2, x1)))); L(fin_seh_cxx, sx(1, G(sf(1, s1, x2)))); L(fin_cxx_cxx, cx(G(sf(1, x1, x2)))); L(fin_cxx_seh, sx(1, G(sf(1, x1, s2))));
+    L(fin_twice, cx(G(sf(2, G(sf(1, x1, x2)), x3)))); L(fin_cxx_same, sx(1, G(sf(1, x1, x1))));
+    L(flt_seh_thr, sx(1, s1, x2)); L(flt_cxx_raise, sx(1, x1, s2)); L(flt_cxx_thr, sx(1, x1, x2)); L(flt_cxx_thr_cx, cx(G(sx(1, x1, x2)))); L(flt_caught, sx(1, x1, G(cx(x2); sx(2, s2)))); L(flt_caught_no, cx(G(sx(1, x1, G(cx(x2)), 0))));
+    L(flt_re, cx(x3, G(sx(1, x1, x2)))); L(flt_re_again, cx(G(cx(x3, G(sx(1, x1, G(cx(x2))); re()))))); L(seh_in_dtor, cx(G(dd(4, x1, G(sx(1, x2))))));
+    L(seh_exc_rethrown, sx(1, G(cx(G(cx(x1, re)), re)))); L(seh_exc_in_catch, cx(x1, G(sx(1, x2))));
+    /* 後始末の中 */
+    L(dtor_in, cx(G(dd(4, x1, G(cx(x2)))))); L(dtor_in_re, cx(G(dd(4, x1, G(cx(G(cxd(x2, re)))))))); L(dtor_in_fin, cx(G(dd(4, x1, G(cx(G(sf(1, x2, x3)))))))); L(dtor_deep, cx(G(dd(4, x1, G(cx(G(dd(5, x2, G(cx(x3)))))))))); L(dtor_in_seh, cx(G(dd(4, x1, G(sx(1, s2))))));
+    L(where, cx(G(sx(1, G(dd(4, x1)), tu, 0)))); L(seh_dtor, sx(1, G(dd(4, s1))));
+#ifdef EHA
+    L(any_seh, ca(s1)); L(any_seh_re, sx(1, G(ca(s1, re)))); L(any_seh_re_dtor, sx(1, G(ca(G(dd(4, s1)), G(dd(5, re)))))); L(any_seh_new, cx(G(ca(s1, x2)))); L(any_seh_fin, ca(G(sf(1, x1, s2)))); L(any_seh_two, ca(G(ca(s1, re))));
+#endif
+#ifndef NO_SETJMP
+    L(lj_plain, withjump(G(sf(1, G(dd(4, jm)))))); L(lj_fin, withjump(G(cx(G(sf(1, x1, jm)))))); L(lj_fin_seh, withjump(G(sx(1, G(sf(1, s1, jm)))))); L(lj_dtor, withjump(G(cx(G(dd(4, x1, jm)))))); L(lj_catch, withjump(G(cx(x1, jm)))); L(lj_catch_dtor, withjump(G(cxd(x1, jm))));
+    L(lj_catch_fin, withjump(G(cx(x1, G(sf(1, x2, jm)))))); L(lj_flt, withjump(G(sx(1, s1, jm)))); L(lj_flt_cxx, withjump(G(sx(1, x1, jm)))); L(lj_re_through, withjump(G(cx(G(sf(1, G(ca(x1, re)), jm)))))); L(lj_re_catch, cx(G(cx(x3, G(withjump(G(cx(x1, jm))); re())))));
+    L(lj_in_catch, cx(x1, G(withjump(jm)))); L(lj_re_through_in, cx(G(cx(x3, G(withjump(G(cx(G(sf(1, G(ca(x1, re)), jm))))); re())))));
+#endif
+}
+
 int main(void)
 {
 #ifdef EHX_MSVC
@@ -490,6 +568,7 @@ int main(void)
 #if defined(EHX_MSVC) && defined(_M_IX86) && !defined(NO_SETJMP)
     T("n_codes", n_codes(), ANY);
 #endif
+    traces();
     T("last uncaught", uncaught_count(), 0);
     show("failures", failures, 0);
     ExitProcess(failures); return 0;

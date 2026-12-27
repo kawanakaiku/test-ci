@@ -68,7 +68,7 @@ foreach ($opt in $opts) {
                 $null = Invoke-Probe $exe $case "$stem-$case"
             }
             if (!$completed) {
-                $count = if ($eh -eq 'EHa') { 78 } else { 74 }
+                $count = 180
                 foreach ($case in 1..$count) {
                     $null = Invoke-Probe $exe $case "$stem-case-$case"
                 }

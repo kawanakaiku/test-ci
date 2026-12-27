@@ -4,14 +4,22 @@ $ErrorActionPreference = 'Stop'
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs) { throw 'MSVC was not found' }
-$arch = if ($Target -eq 'x86') { 'x86' } else { 'amd64' }
+$arch = if ($Target -eq 'x86') { '32' } else { '64' }
 $setup = Join-Path $vs "VC\Auxiliary\Build\vcvars${arch}.bat"
-cmd /d /c "`"$setup`" >nul && set" | ForEach-Object {
-    if ($_ -match '^([^=]+)=(.*)$') {
-        [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process')
+$cmd = [Diagnostics.ProcessStartInfo]::new($env:ComSpec)
+$cmd.Arguments = '/d /s /c ""{0}" >nul && set"' -f $setup
+$cmd.UseShellExecute = $false
+$cmd.RedirectStandardOutput = $true
+$vcvars = [Diagnostics.Process]::Start($cmd)
+try {
+    $vcvars.StandardOutput.ReadToEnd() -split '\r?\n' | ForEach-Object {
+        if ($_ -match '^([^=]+)=(.*)$') {
+            [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process')
+        }
     }
-}
-if ($LASTEXITCODE -ne 0) { throw 'vcvars failed' }
+    $vcvars.WaitForExit()
+    if ($vcvars.ExitCode -ne 0) { throw 'vcvars failed' }
+} finally { $vcvars.Dispose() }
 $source = Join-Path $PSScriptRoot 'ehx.cpp'
 $fh = switch ($Target) { 'x64-fh3' { '/d2FH4-' } 'x64-fh4' { '/d2FH4' } }
 $folder = (New-Item -Force -ItemType Directory results).FullName

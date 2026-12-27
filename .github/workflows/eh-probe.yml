@@ -28,3 +28,28 @@ jobs:
             results/*.txt
           if-no-files-found: error
           retention-days: 14
+  clang:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run
+        shell: bash
+        run: |
+          mkdir results
+          LLVM="/c/Program Files/LLVM/bin" bash eh-probe/build.sh "$PWD/results"
+          cd results
+          for e in x86 x64 x86-eha x64-eha; do
+            c=0; timeout 60 ./ehx-$e.exe > clang-$e.txt 2> /dev/null || c=$?
+            echo "exit = $c" >> clang-$e.txt
+          done
+          "/c/Program Files/LLVM/bin/clang" --version | head -1 > version.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eh-clang
+          path: |
+            results/*.exe
+            results/*.txt
+          if-no-files-found: error
+          retention-days: 14

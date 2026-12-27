@@ -89,12 +89,38 @@ static IDirect3DSurface9 *make_target(IDirect3DDevice9 *device, UINT width, UINT
     return target;
 }
 
+static void count_pixels(IDirect3DDevice9 *device, IDirect3DSurface9 *color, IDirect3DSurface9 *readback,
+        unsigned int counts[4])
+{
+    D3DLOCKED_RECT map;
+    unsigned int x, y;
+
+    CHECK(IDirect3DDevice9_GetRenderTargetData(device, color, readback));
+    CHECK(IDirect3DSurface9_LockRect(readback, &map, NULL, D3DLOCK_READONLY));
+    for (y = 0; y < HEIGHT; ++y)
+    {
+        const DWORD *row = (const DWORD *)((const char *)map.pBits + y * map.Pitch);
+        for (x = 0; x < WIDTH; ++x)
+        {
+            switch (row[x] & 0xffffff)
+            {
+                case 0xff0000: ++counts[0]; break;
+                case 0x00ff00: ++counts[1]; break;
+                case 0x000000: ++counts[2]; break;
+                default: ++counts[3]; break;
+            }
+        }
+    }
+    CHECK(IDirect3DSurface9_UnlockRect(readback));
+}
+
 static void measure(IDirect3DDevice9 *device, const char *name, UINT depth_width, UINT depth_height)
 {
     IDirect3DSurface9 *color = make_target(device, WIDTH, HEIGHT);
     IDirect3DSurface9 *depth_target = make_target(device, depth_width, depth_height);
     IDirect3DSurface9 *depth, *readback;
     unsigned int enabled;
+    DWORD flags;
 
     CHECK(IDirect3DDevice9_CreateDepthStencilSurface(device, depth_width, depth_height,
             D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, FALSE, &depth, NULL));
@@ -104,8 +130,7 @@ static void measure(IDirect3DDevice9 *device, const char *name, UINT depth_width
     for (enabled = 1; ; --enabled)
     {
         IDirect3DSurface9 *bound_depth, *bound_color;
-        unsigned int red = 0, green = 0, black = 0, other = 0, x, y;
-        D3DLOCKED_RECT map;
+        unsigned int counts[4] = {0};
         const DWORD clear_color = 0xff000000;
 
         /* 深度の初期値は寸法の合うカラー面を使って設定する。 */
@@ -124,30 +149,25 @@ static void measure(IDirect3DDevice9 *device, const char *name, UINT depth_width
         draw(device, 0.75f, 0xff00ff00);
         CHECK(IDirect3DDevice9_EndScene(device));
 
-        CHECK(IDirect3DDevice9_GetRenderTargetData(device, color, readback));
-        CHECK(IDirect3DSurface9_LockRect(readback, &map, NULL, D3DLOCK_READONLY));
-        for (y = 0; y < HEIGHT; ++y)
-        {
-            const DWORD *row = (const DWORD *)((const char *)map.pBits + y * map.Pitch);
-            for (x = 0; x < WIDTH; ++x)
-            {
-                const DWORD rgb = row[x] & 0xffffff;
-                switch (rgb)
-                {
-                    case 0xff0000: ++red; break;
-                    case 0x00ff00: ++green; break;
-                    case 0x000000: ++black; break;
-                    default: ++other; break;
-                }
-            }
-        }
-        CHECK(IDirect3DSurface9_UnlockRect(readback));
+        count_pixels(device, color, readback, counts);
         printf("9 %s depth=%u rtv=%s dsv=%s red=%u green=%u black=%u other=%u\n",
                 name, enabled, bound_color == color ? "new" : "other", bound_depth == depth ? "new" : "other",
-                red, green, black, other);
+                counts[0], counts[1], counts[2], counts[3]);
         IDirect3DSurface9_Release(bound_depth);
         IDirect3DSurface9_Release(bound_color);
         if (!enabled) break;
+    }
+    for (flags = D3DCLEAR_TARGET; flags <= (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER); flags += D3DCLEAR_ZBUFFER)
+    {
+        unsigned int counts[4] = {0};
+        HRESULT hr;
+
+        CHECK(IDirect3DDevice9_ColorFill(device, color, NULL, 0xff000000));
+        hr = IDirect3DDevice9_Clear(device, 0, NULL, flags, 0xffff0000, 0, 0);
+        count_pixels(device, color, readback, counts);
+        printf("9 %s clear=%lu hr=%#lx red=%u green=%u black=%u other=%u\n",
+                name, (unsigned long)flags, (unsigned long)(unsigned int)hr,
+                counts[0], counts[1], counts[2], counts[3]);
     }
     CHECK(IDirect3DDevice9_SetDepthStencilSurface(device, NULL));
     IDirect3DSurface9_Release(readback);

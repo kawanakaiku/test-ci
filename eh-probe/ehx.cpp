@@ -264,7 +264,7 @@ static NOINLINE int u_finally_target()
     return -1;
 }
 
-/* 内側のハンドラーへ巻き戻す途中で別の例外が外へ抜ける。 */
+/* 4 を受ける所へ巻き戻す途中の __finally が 7 を投げ、同じ catch が 7 を受ける */
 static NOINLINE int u_finally_replace()
 {
     try {
@@ -343,6 +343,59 @@ static NOINLINE int u_jump_finally()
 }
 #endif
 
+/* 捨てられた巻き戻しの後: 4 (int) を外の catch へ巻き戻す途中の __finally が long を投げ、間の関数が受ける。4 は捨てられる */
+static NOINLINE void w_throw_long(long n) { if (n) throw n; sink++; }
+static NOINLINE void w_finally_long(int n) { __try { thr(n); } __finally { w_throw_long(n + 3); } }
+static NOINLINE void w_finally_obj(int n) { __try { thr_obj(n); } __finally { w_throw_long(n + 3); } }
+static NOINLINE int w_mid(int n) { try { w_finally_long(n); } catch (long e) { return (int)e; } return -1; }
+static NOINLINE int w_abandon(int n) { try { return w_mid(n); } catch (int e) { return -e; } }
+static NOINLINE int w_abandon_uncaught(void) { int r = w_abandon(4); return r * 100 + uncaught_count(); }
+static NOINLINE int w_abandon_rethrow(void) { int a = w_abandon(4), b = r_three(7); return a * 1000 + b; }
+/* catch の中で巻き戻しが捨てられ、その後の throw; は外側の例外 (9) を投げ直す */
+static NOINLINE int w_in_catch(void) { int a = 0; try { try { thr(9); } catch (int) { a = w_abandon(4); throw; } } catch (int e) { return a * 10 + e; } return -1; }
+static NOINLINE int w_in_catch_helper(void) { int a = 0; try { try { thr(9); } catch (int) { a = w_abandon(4); again(); } } catch (int e) { return a * 10 + e; } return -1; }
+static NOINLINE int w_many(void) { int s = 0; for (int i = 0; i < 1000; i++) { try { try { thr(2); } catch (int) { s += w_abandon(1) + 1; throw; } } catch (int e) { s += e; } } return s; }
+/* 投げ直しの途中で捨てられる: 間の catch は throw; で、もう一度 long を投げ直す */
+static NOINLINE int w_mid_rethrow(int n) { try { try { w_finally_long(n); } catch (long) { throw; } } catch (long e) { return (int)e * 2; } return -1; }
+static NOINLINE int w_rethrow_long(void) { try { return w_mid_rethrow(4); } catch (int e) { return -e; } }
+/* 捨てられた例外の物の後始末の数 (Windows に聞く) */
+static NOINLINE int w_obj_mid(int n) { try { w_finally_obj(n); } catch (long e) { return (int)e; } return -1; }
+static NOINLINE int w_obj_life(void) { int r; live = 0; try { r = w_obj_mid(4); } catch (Obj &) { return -1; } r = r * 100 + live; try { try { thr_obj(5); } catch (Obj &) { throw; } } catch (Obj &o) { r = r * 10 + o.v; } return r * 100 + live; }
+/* __finally の中で投げて受けてから、元の巻き戻しが続く */
+static NOINLINE int w_quiet(int n) { try { thr(n); } catch (int e) { return e; } return 0; }
+static NOINLINE void w_finally_quiet_impl(int n) { __try { thr(n); } __finally { order = order * 10 + w_quiet(n + 1); } }
+static NOINLINE int w_finally_quiet(void) { order = 0; try { try { w_finally_quiet_impl(4); } catch (int) { throw; } } catch (int e) { return order * 100 + e * 10 + uncaught_count(); } return -1; }
+/* 後始末の中で投げ直しを含めて受ける */
+static NOINLINE int w_rethrow_once(int n) { try { try { thr(n); } catch (int) { throw; } } catch (int e) { return e; } return 0; }
+struct DtorRethrow { ~DtorRethrow() { order = order * 10 + w_rethrow_once(3); } };
+static NOINLINE int w_dtor_rethrow(void) { order = 0; try { try { DtorRethrow d; thr(8); } catch (int) { DtorRethrow d; throw; } } catch (int e) { return order * 10 + e; } return -1; }
+/* 後始末の中の __except */
+static NOINLINE int w_seh_quiet(void) { __try { seh(0xe0000021); } __except (1) { return 5; } return 0; }
+struct DtorSeh { ~DtorSeh() { order = order * 10 + w_seh_quiet(); } };
+static NOINLINE int w_dtor_seh(void) { order = 0; try { try { DtorSeh d; thr(8); } catch (int) { throw; } } catch (int e) { return order * 10 + e; } return -1; }
+/* フィルターの中で C++ の例外を投げて受け、受け手は外側の catch。投げ直しも元の物になる */
+static NOINLINE int w_filter(void) { order = order * 10 + w_rethrow_once(6); return 0; }
+static NOINLINE void w_filter_impl(int n) { __try { thr(n); } __except (w_filter()) { order = -1; } }
+static NOINLINE int w_filter_cxx(void) { order = 0; try { try { w_filter_impl(8); } catch (int) { throw; } } catch (int e) { return order * 10 + e; } return -1; }
+static NOINLINE int w_filter_in_catch(void) { order = 0; try { try { thr(9); } catch (int) { try { w_filter_impl(8); } catch (int) {} throw; } } catch (int e) { return order * 10 + e; } return -1; }
+/* __except が受けるとき、間の関数の後始末が呼ばれるか。/EHsc と /EHa、C++ の例外と SEH で違いうるので Windows に聞く */
+static NOINLINE void w_mark_cxx(int n) { Mark m(1); thr(n); sink++; }
+static NOINLINE void w_mark_seh(int n) { Mark m(2); seh(0xe0000000 + n); thr(0); sink++; }
+static NOINLINE int w_except_cxx(void) { order = 0; __try { w_mark_cxx(3); } __except (1) { return order * 10 + 7; } return -1; }
+static NOINLINE int w_except_seh(void) { order = 0; __try { w_mark_seh(3); } __except (1) { return order * 10 + 7; } return -1; }
+/* catch から return するとき、__finally を通る */
+static NOINLINE int w_return_impl(int n) { try { thr(n); } catch (int e) { return e + 1; } return -1; }
+static NOINLINE int w_return_finally(int n) { order = 0; __try { return w_return_impl(n); } __finally { order = order * 10 + 3 + !!_abnormal_termination(); } }
+static NOINLINE int w_return(void) { int r = w_return_finally(5); return r * 100 + order; }
+#ifndef NO_SETJMP
+/* C++ の例外の巻き戻しの途中の __finally から longjmp で抜ける。後の投げ直しと uncaught_exceptions も見る */
+static NOINLINE void w_jump_impl(int n) { __try { thr(n); } __finally { do_jump(n + 2); } }
+static NOINLINE void w_jump_target(int n) { try { w_jump_impl(n); } catch (int) { sink = 0; } }
+static NOINLINE int w_jump(void) { if (int v = SAVE_JUMP()) return v * 1000 + r_three(7) * 10 + uncaught_count(); w_jump_target(4); return -1; }
+static NOINLINE int w_jump_once(void) { if (int v = SAVE_JUMP()) return v; w_jump_target(4); return -1; }
+static NOINLINE int w_jump_in_catch(void) { int a = 0; try { try { thr(9); } catch (int) { a = w_jump_once(); throw; } } catch (int e) { return a * 10 + e; } return -1; }
+#endif
+
 int main(void)
 {
 #ifdef EHX_MSVC
@@ -381,6 +434,15 @@ int main(void)
 #if defined(EHX_MSVC) && !defined(NO_SETJMP)
     T("u_jump_finally", u_jump_finally(), ANY);
 #endif
+    T("w_abandon", w_abandon(4), 7); T("w_abandon_uncaught", w_abandon_uncaught(), ANY); T("w_abandon_rethrow", w_abandon_rethrow(), 7021);
+    T("w_in_catch", w_in_catch(), 79); T("w_in_catch_helper", w_in_catch_helper(), 79); T("w_many", w_many(), 7000); T("w_rethrow_long", w_rethrow_long(), 14);
+    T("w_obj_life", w_obj_life(), ANY); T("w_finally_quiet", w_finally_quiet(), 540); T("w_dtor_rethrow", w_dtor_rethrow(), 338); T("w_dtor_seh", w_dtor_seh(), 58);
+    T("w_filter_cxx", w_filter_cxx(), 68); T("w_filter_in_catch", w_filter_in_catch(), 69);
+    T("w_except_cxx", w_except_cxx(), ANY); T("w_except_seh", w_except_seh(), ANY); T("w_return", w_return(), 603);
+#ifndef NO_SETJMP
+    T("w_jump", w_jump(), ANY); T("w_jump_in_catch", w_jump_in_catch(), ANY);
+#endif
+    T("last uncaught", uncaught_count(), ANY);
     show("failures", failures, 0);
     ExitProcess(failures); return 0;
 }

@@ -28,6 +28,12 @@ static void compile(const char *entry, const char *profile, ID3DBlob **code)
     static const char source[] =
         "float4 vs(uint id : SV_VertexID) : SV_Position {"
         " return float4(id == 1 ? 3 : -1, id == 2 ? 3 : -1, 0.25, 1); }"
+        "struct LayerVertex { float4 pos : SV_Position; uint layer : SV_RenderTargetArrayIndex; };"
+        "[maxvertexcount(3)]"
+        "void gs(triangle float4 p[3] : SV_Position, inout TriangleStream<LayerVertex> outStream) {"
+        " for (int i = 0; i < 3; ++i) {"
+        "   LayerVertex v; v.pos = p[i]; v.layer = 1; outStream.Append(v);"
+        " } }"
         "float4 near_ps() : SV_Target { return float4(1, 0, 0, 1); }"
         "float4 far_ps(out float depth : SV_Depth) : SV_Target {"
         " depth = 0.75; return float4(0, 1, 0, 1); }";
@@ -48,6 +54,7 @@ struct d3d10
     using depth_desc = D3D10_DEPTH_STENCIL_DESC;
     using viewport = D3D10_VIEWPORT;
     using vs = ID3D10VertexShader;
+    using gs = ID3D10GeometryShader;
     using ps = ID3D10PixelShader;
     using dsv_desc = D3D10_DEPTH_STENCIL_VIEW_DESC;
 };
@@ -65,6 +72,7 @@ struct d3d11
     using depth_desc = D3D11_DEPTH_STENCIL_DESC;
     using viewport = D3D11_VIEWPORT;
     using vs = ID3D11VertexShader;
+    using gs = ID3D11GeometryShader;
     using ps = ID3D11PixelShader;
     using dsv_desc = D3D11_DEPTH_STENCIL_VIEW_DESC;
 };
@@ -75,6 +83,8 @@ static const struct test_case
     const char *name;
     UINT dw, dh, color_layers, depth_layers, color_samples, depth_samples;
     UINT view_layers = 0;
+    bool draw_layer1 = false;
+    UINT depth_quality = 0;
 } cases[] = {
     {"equal", width, height, 1, 1, 1, 1},
     {"narrow", 64, height, 1, 1, 1, 1},
@@ -87,11 +97,17 @@ static const struct test_case
     {"layers-more", width, height, 2, 3, 1, 1},
     {"layers-view-equal", width, height, 2, 3, 1, 1, 2},
     {"layers-view-less", width, height, 2, 3, 1, 1, 1},
+    {"layers-write-equal", width, height, 2, 2, 1, 1, 0, true},
+    {"layers-write-less", width, height, 2, 1, 1, 1, 0, true},
+    {"layers-write-view-less", width, height, 2, 3, 1, 1, 1, true},
     {"layers-narrow", 64, height, 2, 2, 1, 1},
     {"msaa-equal", width, height, 1, 1, 4, 4},
     {"msaa-narrow", 64, height, 1, 1, 4, 4},
     {"msaa-depth", width, height, 1, 1, 1, 4},
     {"msaa-color", width, height, 1, 1, 4, 1},
+    {"msaa-depth-small", 64, 32, 1, 1, 1, 4},
+    {"msaa-color-small", 64, 32, 1, 1, 4, 1},
+    {"msaa-quality", width, height, 1, 1, 4, 4, 0, false, 1},
 };
 
 static void count_pixels(const void *data, UINT pitch, unsigned (&counts)[4])
@@ -112,6 +128,7 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
 {
     com<ID3DBlob> code;
     com<typename Api::vs> vs;
+    com<typename Api::gs> gs;
     com<typename Api::ps> near_ps, far_ps;
     com<typename Api::raster> rs;
 
@@ -120,6 +137,15 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
         CHECK(dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &vs.ptr));
     else
         CHECK(dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), &vs.ptr));
+
+    {
+        com<ID3DBlob> gs_code;
+        compile("gs", "gs_4_0", &gs_code.ptr);
+        if constexpr (Api::v11)
+            CHECK(dev->CreateGeometryShader(gs_code->GetBufferPointer(), gs_code->GetBufferSize(), nullptr, &gs.ptr));
+        else
+            CHECK(dev->CreateGeometryShader(gs_code->GetBufferPointer(), gs_code->GetBufferSize(), &gs.ptr));
+    }
 
     const auto pixel_shader = [dev](const char *entry, typename Api::ps **shader)
     {
@@ -143,7 +169,7 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
     for (const auto &t : cases)
     {
         if (filter && std::strcmp(t.name, filter)) continue;
-        const auto make_texture = [dev](UINT w, UINT h, UINT layers, UINT samples,
+        const auto make_texture = [dev](UINT w, UINT h, UINT layers, UINT samples, UINT quality,
                 DXGI_FORMAT format, UINT bind, bool staging, typename Api::texture **texture)
         {
             typename Api::texture_desc desc = {};
@@ -153,6 +179,7 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
             desc.ArraySize = layers;
             desc.Format = format;
             desc.SampleDesc.Count = samples;
+            desc.SampleDesc.Quality = quality;
             desc.BindFlags = bind;
             desc.Usage = static_cast<decltype(desc.Usage)>(staging ? D3D11_USAGE_STAGING : D3D11_USAGE_DEFAULT);
             desc.CPUAccessFlags = staging ? D3D11_CPU_ACCESS_READ : 0;
@@ -163,7 +190,7 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
         UINT cq = 0, dq = 0;
         CHECK(dev->CheckMultisampleQualityLevels(rgba, t.color_samples, &cq));
         CHECK(dev->CheckMultisampleQualityLevels(d24s8, t.depth_samples, &dq));
-        if (!cq || !dq)
+        if (!cq || t.depth_quality >= dq)
         {
             std::printf("%s %s unsupported-msaa\n", api, t.name);
             continue;
@@ -172,14 +199,14 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
         com<typename Api::texture> color, depth, old_color, resolve, readback;
         com<typename Api::rtv> rtv, old_rtv;
         com<typename Api::dsv> dsv;
-        make_texture(width, height, t.color_layers, t.color_samples, rgba,
+        make_texture(width, height, t.color_layers, t.color_samples, 0, rgba,
                 D3D11_BIND_RENDER_TARGET, false, &color.ptr);
-        make_texture(t.dw, t.dh, t.depth_layers, t.depth_samples, d24s8,
+        make_texture(t.dw, t.dh, t.depth_layers, t.depth_samples, t.depth_quality, d24s8,
                 D3D11_BIND_DEPTH_STENCIL, false, &depth.ptr);
-        make_texture(width, height, 1, 1, rgba, D3D11_BIND_RENDER_TARGET, false, &old_color.ptr);
-        make_texture(width, height, t.color_layers, 1, rgba, 0, true, &readback.ptr);
+        make_texture(width, height, 1, 1, 0, rgba, D3D11_BIND_RENDER_TARGET, false, &old_color.ptr);
+        make_texture(width, height, t.color_layers, 1, 0, rgba, 0, true, &readback.ptr);
         if (t.color_samples > 1)
-            make_texture(width, height, t.color_layers, 1, rgba, 0, false, &resolve.ptr);
+            make_texture(width, height, t.color_layers, 1, 0, rgba, 0, false, &resolve.ptr);
 
         CHECK(dev->CreateRenderTargetView(color.ptr, nullptr, &rtv.ptr));
         CHECK(dev->CreateRenderTargetView(old_color.ptr, nullptr, &old_rtv.ptr));
@@ -228,6 +255,7 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
             if constexpr (Api::v11)
             {
                 ctx->VSSetShader(vs.ptr, nullptr, 0);
+                ctx->GSSetShader(t.draw_layer1 ? gs.ptr : nullptr, nullptr, 0);
                 ctx->PSSetShader(near_ps.ptr, nullptr, 0);
                 ctx->Draw(3, 0);
                 ctx->PSSetShader(far_ps.ptr, nullptr, 0);
@@ -235,6 +263,7 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
             else
             {
                 ctx->VSSetShader(vs.ptr);
+                ctx->GSSetShader(t.draw_layer1 ? gs.ptr : nullptr);
                 ctx->PSSetShader(near_ps.ptr);
                 ctx->Draw(3, 0);
                 ctx->PSSetShader(far_ps.ptr);

@@ -192,7 +192,7 @@ static NOINLINE int s_finally_throw(int n) { try { try { s_finally_throw_impl(n)
 static void __cdecl translate(unsigned int c, EP *) { throw (int)(c & 0xff); }
 static NOINLINE int s_translate_impl(void) { try { try { seh(0xe0000007); } catch (int) { throw; } } catch (int e) { return e + 20; } return 0; }
 static NOINLINE int s_translate_nested_impl(void) { try { try { thr(3); } catch (int) { seh(0xe0000008); } } catch (int e) { return e + 30; } return 0; }
-static NOINLINE int s_translate(void) { se_func old = _set_se_translator(translate); int r = s_translate_impl() * 100 + s_translate_nested_impl(); _set_se_translator(old); return r; }
+static NOINLINE int s_translate(void) { auto old = _set_se_translator(translate); int r = s_translate_impl() * 100 + s_translate_nested_impl(); _set_se_translator(old); return r; }
 static NOINLINE void s_ellipsis_impl(void) { try { try { seh(0xe0000009); } catch (...) { throw; } } catch (...) { order = order * 10 + 1; throw; } }
 static NOINLINE int s_ellipsis(void) { order = 0; __try { s_ellipsis_impl(); } __except (1) { return (int)(_exception_code() & 0xff) * 10 + order; } return -1; }
 #endif

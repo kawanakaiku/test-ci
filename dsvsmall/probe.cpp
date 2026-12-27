@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #include <d3d10_1.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -23,7 +24,7 @@ static void check(HRESULT hr, const char *operation)
 }
 #define CHECK(operation) check((operation), #operation)
 
-static void compile(const char *entry, const char *profile, ID3DBlob **code)
+static void compile(const char *entry, const char *profile, ID3DBlob **code, const char *layer = "0")
 {
     static const char source[] =
         "float4 vs(uint id : SV_VertexID) : SV_Position {"
@@ -32,12 +33,13 @@ static void compile(const char *entry, const char *profile, ID3DBlob **code)
         "[maxvertexcount(3)]"
         "void gs(triangle float4 p[3] : SV_Position, inout TriangleStream<LayerVertex> outStream) {"
         " for (int i = 0; i < 3; ++i) {"
-        "   LayerVertex v; v.pos = p[i]; v.layer = 1; outStream.Append(v);"
+        "   LayerVertex v; v.pos = p[i]; v.layer = TARGET_LAYER; outStream.Append(v);"
         " } }"
         "float4 near_ps() : SV_Target { return float4(1, 0, 0, 1); }"
         "float4 far_ps(out float depth : SV_Depth) : SV_Target {"
         " depth = 0.75; return float4(0, 1, 0, 1); }";
-    CHECK(D3DCompile(source, sizeof(source) - 1, nullptr, nullptr, nullptr,
+    const D3D_SHADER_MACRO macros[] = {{"TARGET_LAYER", layer}, {nullptr, nullptr}};
+    CHECK(D3DCompile(source, sizeof(source) - 1, nullptr, macros, nullptr,
             entry, profile, 0, 0, code, nullptr));
 }
 
@@ -83,8 +85,10 @@ static const struct test_case
     const char *name;
     UINT dw, dh, color_layers, depth_layers, color_samples, depth_samples;
     UINT view_layers = 0;
-    bool draw_layer1 = false;
+    UINT target_layer = 0;
     UINT depth_quality = 0;
+    float initial_depth = 1;
+    UINT clear_depth_layer = 0;
 } cases[] = {
     {"equal", width, height, 1, 1, 1, 1},
     {"narrow", 64, height, 1, 1, 1, 1},
@@ -97,9 +101,14 @@ static const struct test_case
     {"layers-more", width, height, 2, 3, 1, 1},
     {"layers-view-equal", width, height, 2, 3, 1, 1, 2},
     {"layers-view-less", width, height, 2, 3, 1, 1, 1},
-    {"layers-write-equal", width, height, 2, 2, 1, 1, 0, true},
-    {"layers-write-less", width, height, 2, 1, 1, 1, 0, true},
-    {"layers-write-view-less", width, height, 2, 3, 1, 1, 1, true},
+    {"layers-write-equal", width, height, 2, 2, 1, 1, 0, 1},
+    {"layers-write-less", width, height, 2, 1, 1, 1, 0, 1},
+    {"layers-write-view-less", width, height, 2, 3, 1, 1, 1, 1},
+    {"layers-fallback-one-zero", width, height, 2, 3, 1, 1, 1, 1, 0, 0},
+    {"layers-fallback-one-full", width, height, 2, 3, 1, 1, 1, 1, 0, 1},
+    {"layers-fallback-two-index0", width, height, 4, 4, 1, 1, 2, 2, 0, 0, 1},
+    {"layers-fallback-two-index1", width, height, 4, 4, 1, 1, 2, 3, 0, 0, 1},
+    {"layers-fallback-two-in-range", width, height, 4, 4, 1, 1, 2, 1, 0, 0, 1},
     {"layers-narrow", 64, height, 2, 2, 1, 1},
     {"msaa-equal", width, height, 1, 1, 4, 4},
     {"msaa-narrow", 64, height, 1, 1, 4, 4},
@@ -107,7 +116,7 @@ static const struct test_case
     {"msaa-color", width, height, 1, 1, 4, 1},
     {"msaa-depth-small", 64, 32, 1, 1, 1, 4},
     {"msaa-color-small", 64, 32, 1, 1, 4, 1},
-    {"msaa-quality", width, height, 1, 1, 4, 4, 0, false, 1},
+    {"msaa-quality", width, height, 1, 1, 4, 4, 0, 0, 1},
 };
 
 static void count_pixels(const void *data, UINT pitch, unsigned (&counts)[4])
@@ -128,7 +137,7 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
 {
     com<ID3DBlob> code;
     com<typename Api::vs> vs;
-    com<typename Api::gs> gs;
+    com<typename Api::gs> layer_shader[3];
     com<typename Api::ps> near_ps, far_ps;
     com<typename Api::raster> rs;
 
@@ -138,13 +147,15 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
     else
         CHECK(dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), &vs.ptr));
 
+    for (UINT i = 0; i < 3; ++i)
     {
         com<ID3DBlob> gs_code;
-        compile("gs", "gs_4_0", &gs_code.ptr);
+        const char layer[] = {static_cast<char>('1' + i), '\0'};
+        compile("gs", "gs_4_0", &gs_code.ptr, layer);
         if constexpr (Api::v11)
-            CHECK(dev->CreateGeometryShader(gs_code->GetBufferPointer(), gs_code->GetBufferSize(), nullptr, &gs.ptr));
+            CHECK(dev->CreateGeometryShader(gs_code->GetBufferPointer(), gs_code->GetBufferSize(), nullptr, &layer_shader[i].ptr));
         else
-            CHECK(dev->CreateGeometryShader(gs_code->GetBufferPointer(), gs_code->GetBufferSize(), &gs.ptr));
+            CHECK(dev->CreateGeometryShader(gs_code->GetBufferPointer(), gs_code->GetBufferSize(), &layer_shader[i].ptr));
     }
 
     const auto pixel_shader = [dev](const char *entry, typename Api::ps **shader)
@@ -238,7 +249,23 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
             const float black[4] = {0, 0, 0, 1}, blue[4] = {0, 0, 1, 1};
             ctx->ClearRenderTargetView(rtv.ptr, black);
             ctx->ClearRenderTargetView(old_rtv.ptr, blue);
-            ctx->ClearDepthStencilView(dsv.ptr, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
+            constexpr UINT clear_depth = D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL;
+            if (t.view_layers)
+            {
+                com<typename Api::dsv> whole_dsv;
+                CHECK(dev->CreateDepthStencilView(depth.ptr, nullptr, &whole_dsv.ptr));
+                ctx->ClearDepthStencilView(whole_dsv.ptr, clear_depth, 1 - t.initial_depth, 0);
+            }
+            ctx->ClearDepthStencilView(dsv.ptr, clear_depth, t.initial_depth, 0);
+            if (t.clear_depth_layer)
+            {
+                com<typename Api::dsv> slice;
+                auto slice_desc = dd;
+                slice_desc.Texture2DArray.FirstArraySlice += t.clear_depth_layer;
+                slice_desc.Texture2DArray.ArraySize = 1;
+                CHECK(dev->CreateDepthStencilView(depth.ptr, &slice_desc, &slice.ptr));
+                ctx->ClearDepthStencilView(slice.ptr, clear_depth, 1 - t.initial_depth, 0);
+            }
             ctx->OMSetRenderTargets(1, &old_rtv.ptr, nullptr);
             ctx->OMSetRenderTargets(1, &rtv.ptr, dsv.ptr);
             com<typename Api::rtv> out_rtv;
@@ -252,10 +279,11 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
             const typename Api::viewport vp = {0, 0, width, height, 0, 1};
             ctx->RSSetViewports(1, &vp);
             ctx->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            auto *gs = t.target_layer ? layer_shader[t.target_layer - 1].ptr : nullptr;
             if constexpr (Api::v11)
             {
                 ctx->VSSetShader(vs.ptr, nullptr, 0);
-                ctx->GSSetShader(t.draw_layer1 ? gs.ptr : nullptr, nullptr, 0);
+                ctx->GSSetShader(gs, nullptr, 0);
                 ctx->PSSetShader(near_ps.ptr, nullptr, 0);
                 ctx->Draw(3, 0);
                 ctx->PSSetShader(far_ps.ptr, nullptr, 0);
@@ -263,7 +291,7 @@ static void run(Device *dev, Context *ctx, const char *api, const char *filter)
             else
             {
                 ctx->VSSetShader(vs.ptr);
-                ctx->GSSetShader(t.draw_layer1 ? gs.ptr : nullptr);
+                ctx->GSSetShader(gs);
                 ctx->PSSetShader(near_ps.ptr);
                 ctx->Draw(3, 0);
                 ctx->PSSetShader(far_ps.ptr);

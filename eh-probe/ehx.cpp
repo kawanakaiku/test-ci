@@ -396,6 +396,52 @@ static NOINLINE int w_jump_once(void) { if (int v = SAVE_JUMP()) return v; w_jum
 static NOINLINE int w_jump_in_catch(void) { int a = 0; try { try { thr(9); } catch (int) { a = w_jump_once(); throw; } } catch (int e) { return a * 10 + e; } return -1; }
 #endif
 
+/* 巻き戻しのどの段で uncaught_exceptions が数えられるか */
+static int seen;
+static NOINLINE void see(void) { seen = seen * 10 + uncaught_count(); }
+static NOINLINE int see_filter(void) { see(); return 0; }
+struct See { ~See() { see(); } };
+static NOINLINE void n_finally_impl(int n) { __try { thr(n); } __finally { see(); } }
+static NOINLINE int n_finally(void) { seen = 9; try { n_finally_impl(3); } catch (int) { see(); } return seen; }
+static NOINLINE void n_filter_impl(int n) { __try { thr(n); } __except (see_filter()) { seen = -1; } }
+static NOINLINE int n_filter(void) { seen = 9; try { n_filter_impl(3); } catch (int) { see(); } return seen; }
+static NOINLINE void n_dtor_impl(int n) { See s; thr(n); sink++; }
+static NOINLINE int n_except(void) { seen = 9; __try { n_dtor_impl(3); } __except (see_filter() + 1) { see(); } return seen; }
+static NOINLINE int n_in_catch(void) { seen = 9; try { try { thr(1); } catch (int) { See s; n_dtor_impl(2); } } catch (int) { see(); } return seen; }
+/* 後始末の中で、別の後始末を呼ぶ巻き戻し */
+struct SeeNest { ~SeeNest() { see(); try { n_dtor_impl(5); } catch (int) { see(); } see(); } };
+static NOINLINE int n_nest(void) { seen = 9; try { SeeNest s; thr(3); } catch (int) { see(); } return seen; }
+#ifdef EHA
+static void __cdecl translate_see(unsigned int c, EP *) { see(); throw (int)(c & 0xff); }
+static NOINLINE int n_translate_impl(void) { try { See s; seh(0xe0000007); } catch (int e) { see(); return e; } return 0; }
+static NOINLINE int n_translate(void) { seen = 9; auto old = _set_se_translator(translate_see); int r = n_translate_impl(); _set_se_translator(old); return seen * 10 + r; }
+/* 後始末から SEH の例外が外へ出る。後始末は 1 回だけか */
+struct Raiser { ~Raiser() { order = order * 10 + 1; seh(0xe0000022); } };
+static NOINLINE void n_raise_impl(int n) { Mark m(2); try { Raiser r; thr(n); } catch (int) { order = order * 10 + 9; } }
+static NOINLINE int n_raise(void) { order = 0; __try { n_raise_impl(3); } __except (1) { return order * 10 + (int)(_exception_code() & 0xf); } return -1; }
+#endif
+#if defined(EHX_MSVC) && defined(_M_IX86) && !defined(NO_SETJMP)
+/* x86 の RtlUnwind の記録のコードごとに、間の関数の後始末が呼ばれるか。呼ばれたら 1 */
+static jmp_buf unwind_env;
+static NOINLINE void n_code_leaf(void *target, DWORD code)
+{
+    EXCEPTION_RECORD rec = {};
+    rec.ExceptionCode = code;
+    order = 0;
+    RtlUnwind(target, 0, code ? &rec : 0, 0);
+    seen = order;
+    longjmp(unwind_env, 1); /* もう巻き戻してあるので、戻るだけ */
+}
+static NOINLINE void n_code_mid(void *target, DWORD code) { Mark m(1); n_code_leaf(target, code); sink++; }
+static NOINLINE int n_code(DWORD code)
+{
+    __try { if (!setjmp(unwind_env)) n_code_mid((void *)__readfsdword(0), code); }
+    __except (0) {}
+    return seen;
+}
+static NOINLINE int n_codes(void) { return 900000 + n_code(0) * 10000 + n_code(0xc0000027) * 1000 + n_code(0x80000026) * 100 + n_code(0xe06d7363) * 10 + n_code(0xe0000001); }
+#endif
+
 int main(void)
 {
 #ifdef EHX_MSVC
@@ -438,9 +484,16 @@ int main(void)
     T("w_in_catch", w_in_catch(), 79); T("w_in_catch_helper", w_in_catch_helper(), 79); T("w_many", w_many(), 7000); T("w_rethrow_long", w_rethrow_long(), 14);
     T("w_obj_life", w_obj_life(), ANY); T("w_finally_quiet", w_finally_quiet(), 540); T("w_dtor_rethrow", w_dtor_rethrow(), 338); T("w_dtor_seh", w_dtor_seh(), 58);
     T("w_filter_cxx", w_filter_cxx(), 68); T("w_filter_in_catch", w_filter_in_catch(), 69);
-    T("w_except_cxx", w_except_cxx(), ANY); T("w_except_seh", w_except_seh(), ANY); T("w_return", w_return(), 603);
+    T("w_except_cxx", w_except_cxx(), ANY); T("w_except_seh", w_except_seh(), ANY); T("w_return", w_return(), 604);
 #ifndef NO_SETJMP
     T("w_jump", w_jump(), ANY); T("w_jump_in_catch", w_jump_in_catch(), ANY);
+#endif
+    T("n_finally", n_finally(), ANY); T("n_filter", n_filter(), ANY); T("n_except", n_except(), ANY); T("n_in_catch", n_in_catch(), ANY); T("n_nest", n_nest(), ANY);
+#ifdef EHA
+    T("n_translate", n_translate(), ANY); T("n_raise", n_raise(), ANY);
+#endif
+#if defined(EHX_MSVC) && defined(_M_IX86) && !defined(NO_SETJMP)
+    T("n_codes", n_codes(), ANY);
 #endif
     T("last uncaught", uncaught_count(), ANY);
     show("failures", failures, 0);

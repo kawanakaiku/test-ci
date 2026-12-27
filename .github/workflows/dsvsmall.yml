@@ -1,4 +1,4 @@
-name: D3D10・11 の深度ビューの寸法
+name: D3D10.0 の深度配列の添字
 on:
   push:
     branches: [winetest-probe]
@@ -17,26 +17,9 @@ jobs:
         shell: cmd
         run: |
           for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%I\VC\Auxiliary\Build\vcvars64.bat"
-          cl /nologo /std:c++17 /O2 /W4 /EHsc dsvsmall\probe.cpp /link d3d10.lib d3d11.lib d3dcompiler.lib
+          cl /nologo /std:c++17 /O2 /W4 /EHsc dsvsmall\probe-alias.cpp /link d3d10.lib d3d11.lib d3dcompiler.lib
       - name: WARP で OMGet と色を記録する
         shell: pwsh
         run: |
-          foreach ($api in '10.0', '10.1-10_0', '10.1-10_1', '11-10_0', '11-10_1', '11-11_0') {
-            & .\probe.exe $api warp
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-  d3d9:
-    runs-on: windows-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-      - name: Windows SDK で組み立てる
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%I\VC\Auxiliary\Build\vcvars64.bat"
-          cl /nologo /std:c11 /O2 /W4 dsvsmall\probe9.c /link d3d9.lib user32.lib
-      - name: D3D9 WARP で結び付けと色を記録する
-        shell: pwsh
-        run: |
-          & .\probe9.exe warp
+          & .\probe-alias.exe 10.0 warp
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

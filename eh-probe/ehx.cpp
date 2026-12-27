@@ -229,12 +229,7 @@ static NOINLINE int l_same(int n)
     return -2;
 }
 static NOINLINE int l_many(void) { int volatile s = 0, i = 0; int v = SAVE_JUMP(); if (v) s = s + v; i = i + 1; if (i <= 2000) l_nested(1); return s; }
-/* x86 の /EHsc の関数は、longjmp の巻き戻し (C++ の例外でない) では後始末を呼ばない。Windows で確かめていないので合否にしない */
-#if defined(_WIN64) || defined(EHA)
-#define LDTOR 2314
-#else
-#define LDTOR ANY
-#endif
+/* 後始末のある関数を飛び越す longjmp。Windows は x86 の /EHsc でも後始末を呼ぶ */
 /* 後始末のある枠を飛び越す longjmp。規格では未定義で、MSVC は /EH で後始末を呼ぶと決めている */
 static NOINLINE void l_dtor_impl(int n) { Mark m(1); try { Mark k(2); thr(n); } catch (int e) { Mark l(3); try { thr_obj(e); } catch (Obj &) { do_jump(e); } } }
 static NOINLINE int l_dtor(int n) { order = 0; int v = SAVE_JUMP(); if (!v) { l_dtor_impl(n); return -1; } return order * 10 + v; }
@@ -470,32 +465,32 @@ int main(void)
     T("s_translate", s_translate(), 2738); T("s_ellipsis", s_ellipsis(), 91);
 #endif
 #ifndef NO_SETJMP
-    T("l_caller", l_caller(4), 508); T("l_nested", l_nested_caller(4), 51); T("l_same", l_same(4), 5674); T("l_many", l_many(), 4000); T("l_dtor", l_dtor(4), LDTOR);
+    T("l_caller", l_caller(4), 508); T("l_nested", l_nested_caller(4), 51); T("l_same", l_same(4), 5674); T("l_many", l_many(), 4000); T("l_dtor", l_dtor(4), 2314);
 #endif
     T("last r_basic", r_basic(9), 1009); T("uncaught", uncaught_count(), 0);
-    T("u_finally_replace", u_finally_replace(), ANY);
+    T("u_finally_replace", u_finally_replace(), -7);
     T("u_dtor_catch", u_dtor_catch(), 64);
     T("u_catch_finally", u_catch_finally(), 64);
     T("u_filter_exception", u_filter_exception(), 11);
 #if defined(EHX_MSVC) && !defined(NO_SETJMP)
-    T("u_jump_finally", u_jump_finally(), ANY);
+    T("u_jump_finally", u_jump_finally(), 79);
 #endif
-    T("w_abandon", w_abandon(4), 7); T("w_abandon_uncaught", w_abandon_uncaught(), ANY); T("w_abandon_rethrow", w_abandon_rethrow(), 7021);
+    T("w_abandon", w_abandon(4), 7); T("w_abandon_uncaught", w_abandon_uncaught(), 700); T("w_abandon_rethrow", w_abandon_rethrow(), 7021);
     T("w_in_catch", w_in_catch(), 79); T("w_in_catch_helper", w_in_catch_helper(), 79); T("w_many", w_many(), 7000); T("w_rethrow_long", w_rethrow_long(), 14);
-    T("w_obj_life", w_obj_life(), ANY); T("w_finally_quiet", w_finally_quiet(), 540); T("w_dtor_rethrow", w_dtor_rethrow(), 338); T("w_dtor_seh", w_dtor_seh(), 58);
+    T("w_obj_life", w_obj_life(), 701501); T("w_finally_quiet", w_finally_quiet(), 540); T("w_dtor_rethrow", w_dtor_rethrow(), 338); T("w_dtor_seh", w_dtor_seh(), 58);
     T("w_filter_cxx", w_filter_cxx(), 68); T("w_filter_in_catch", w_filter_in_catch(), 69);
     T("w_except_cxx", w_except_cxx(), ANY); T("w_except_seh", w_except_seh(), ANY); T("w_return", w_return(), 604);
 #ifndef NO_SETJMP
-    T("w_jump", w_jump(), ANY); T("w_jump_in_catch", w_jump_in_catch(), ANY);
+    T("w_jump", w_jump(), 6210); T("w_jump_in_catch", w_jump_in_catch(), 69);
 #endif
-    T("n_finally", n_finally(), ANY); T("n_filter", n_filter(), ANY); T("n_except", n_except(), ANY); T("n_in_catch", n_in_catch(), ANY); T("n_nest", n_nest(), ANY);
+    T("n_finally", n_finally(), 900); T("n_filter", n_filter(), 900); T("n_except", n_except(), ANY); T("n_in_catch", n_in_catch(), 9110); T("n_nest", n_nest(), 912110);
 #ifdef EHA
-    T("n_translate", n_translate(), ANY); T("n_raise", n_raise(), ANY);
+    T("n_translate", n_translate(), 90107); T("n_raise", n_raise(), 122);
 #endif
 #if defined(EHX_MSVC) && defined(_M_IX86) && !defined(NO_SETJMP)
     T("n_codes", n_codes(), ANY);
 #endif
-    T("last uncaught", uncaught_count(), ANY);
+    T("last uncaught", uncaught_count(), 0);
     show("failures", failures, 0);
     ExitProcess(failures); return 0;
 }

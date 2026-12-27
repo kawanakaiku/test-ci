@@ -47,11 +47,14 @@ function Invoke-Probe([string]$File, [int]$Case, [string]$Stem) {
 }
 
 $failures = @()
-foreach ($opt in @('Od','O2')) {
+# /GS- の x86 は _except_handler4 でなく _except_handler3 を使う
+$opts = if ($Target -eq 'x86') { @('Od','O2','O2gs') } else { @('Od','O2') }
+foreach ($opt in $opts) {
     foreach ($eh in @('EHsc','EHa')) {
         foreach ($crt in @('MT','MD')) {
             $stem = "$Target-$opt-$eh-$crt"
-            $buildOptions = @('/nologo', '/std:c++17', '/utf-8', "/$opt", "/$eh", "/$crt")
+            $buildOptions = @('/nologo', '/std:c++17', '/utf-8', "/$($opt.Substring(0, 2))", "/$eh", "/$crt")
+            if ($opt -eq 'O2gs') { $buildOptions += '/GS-' }
             if ($fh) { $buildOptions += $fh }
             if ($eh -eq 'EHa') { $buildOptions += '/DEHA' }
             $exe = Join-Path $folder "$stem.exe"

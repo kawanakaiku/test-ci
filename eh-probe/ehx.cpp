@@ -236,7 +236,7 @@ static NOINLINE int l_dtor(int n) { order = 0; int v = SAVE_JUMP(); if (!v) { l_
 #endif
 
 /* 7. terminate で終わる形 */
-static void __cdecl on_terminate(void) { out("terminate\r\n"); ExitProcess(0); }
+static void __cdecl on_terminate(void) { char b[] = "terminate u?\r\n"; int n = uncaught_count(); if (n >= 0 && n < 10) b[11] = (char)('0' + n); out(b); ExitProcess(0); } /* u の後は uncaught_exceptions の値 */
 /* MSVC の起動のコードが置く受け口と同じ役目 */
 static long __stdcall on_unhandled(EP *ep) { if (ep->ExceptionRecord->ExceptionCode == 0xe06d7363) terminate(); return 0; }
 static NOINLINE int e_noexcept_impl(int n) noexcept { try { thr(n); } catch (int) { throw; } return 0; }
